@@ -94,7 +94,7 @@ public class QuestDevice extends TileEntity implements IFluidHandler,cofh.api.en
         QuestCore.Quest q=bindingProfile.equals(s.progress().profile())?s.quests.get(quest):null; boolean next=false;
         int mode=((QuestBlocks.DeviceBlock)getBlockType()).mode;
         String title=bindingProfile.equals(s.progress().profile())?s.objectTitle(quest):"Quest screen"; int percent=percent();
-        if(mode==0 && q!=null && owner!=null){QuestCore.Task selected=null;for(QuestCore.Task candidate:q.tasks)if(candidate.id.equals(task)){selected=candidate;break;}if(selected!=null){long value=s.progress().value(owner,q.id,selected.id);if(s.progress().taskDone(owner,q.id,selected.id) || s.progress().completed(owner).contains(q.id))value=selected.count;if(screenTaskProgress!=value){screenTaskProgress=value;markDirty();worldObj.markBlockForUpdate(xCoord,yCoord,zCoord);}}}
+        if(mode==0 && q!=null && owner!=null){QuestCore.Task selected=null;for(QuestCore.Task candidate:q.tasks)if(candidate.id.equals(task)){selected=candidate;break;}if(selected!=null){long value=s.progress().value(owner,q.id,selected.id);if(s.progress().taskDone(owner,q.id,selected.id) || s.progress().isCompleted(owner,q.id))value=selected.count;if(screenTaskProgress!=value){screenTaskProgress=value;markDirty();worldObj.markBlockForUpdate(xCoord,yCoord,zCoord);}}}
         if(!screenTitle.equals(title) || screenPercent!=percent) { screenTitle=title; screenPercent=percent; markDirty(); worldObj.markBlockForUpdate(xCoord,yCoord,zCoord); }
         if(owner!=null && bindingProfile.equals(s.progress().profile())) next=s.objectComplete(owner,quest);
         if(mode==9) {
@@ -117,7 +117,7 @@ public class QuestDevice extends TileEntity implements IFluidHandler,cofh.api.en
                 if(player!=null) { if(s.active(player,q)) s.finish(player,q); } else s.finishStored(owner,q,worldObj.getTotalWorldTime());
             }
             if(mode==4)checkRedstone();
-            if(mode==3 && q!=null && owner!=null && s.progress().completed(owner).contains(quest) && !s.claimed(owner,q)) {
+            if(mode==3 && q!=null && owner!=null && s.progress().isCompleted(owner,quest) && !s.claimed(owner,q)) {
                 java.util.function.Predicate<java.util.List<net.minecraft.item.ItemStack>> capacity=stacks->QuestRewardBuffer.fits(collectorItems,stacks);
                 java.util.function.Consumer<net.minecraft.item.ItemStack> sink=stack->{ if(!QuestRewardBuffer.add(collectorItems,stack)) throw new IllegalStateException("Collector capacity changed during reward transaction"); markDirty(); };
                 if(player!=null) s.collect(player,q,task,capacity,sink); else s.collectStored(owner,q,task,worldObj.rand,capacity,sink);
@@ -161,7 +161,7 @@ public class QuestDevice extends TileEntity implements IFluidHandler,cofh.api.en
         QuestService service=QuestsMod.service; QuestCore.Task target=definition("custom"); if(target==null) return;
         QuestCore.Quest q=service.quests.get(quest);
         QuestEvents.withNotifications(detectorNotifications,() -> {
-            boolean completed=service.progress().completed(recipient).contains(quest);
+            boolean completed=service.progress().isCompleted(recipient,quest);
             service.creditTask(recipient,quest,task,target.count);
             service.finishStored(recipient,q,worldObj.getTotalWorldTime());
         });

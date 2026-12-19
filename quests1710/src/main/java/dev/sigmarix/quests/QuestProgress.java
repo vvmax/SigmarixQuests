@@ -12,9 +12,19 @@ public final class QuestProgress extends WorldSavedData {
     private NBTTagCompound players = new NBTTagCompound();
     private NBTTagCompound personalRewards = new NBTTagCompound();
     private NBTTagCompound teams = new NBTTagCompound(), membership = new NBTTagCompound();
+    private final Map<String,Set<String>> completedCache=new LinkedHashMap<String,Set<String>>(16,0.75F,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String,Set<String>> entry) { return size()>256; }
+    };
+    @Override public void markDirty() { completedCache.clear(); super.markDirty(); }
+    public boolean isCompleted(UUID id,String quest) {
+        String key=activeProfile+":"+group(id); Set<String> completed=completedCache.get(key);
+        if(completed==null) { completed=completed(id); completedCache.put(key,completed); }
+        return completed.contains(quest);
+    }
     public QuestProgress() { super("sigmarixquests"); }
     public QuestProgress(String name) { super(name); }
     @Override public void readFromNBT(NBTTagCompound tag) {
+        completedCache.clear();
         directory=tag.getCompoundTag("directory"); attributes=tag.getCompoundTag("attributes"); teams=tag.getCompoundTag("teams"); membership=tag.getCompoundTag("membership"); profiles=tag.getCompoundTag("profiles");
         if(!profiles.hasKey("default")) { NBTTagCompound legacy=new NBTTagCompound(); legacy.setTag("players",tag.getCompoundTag("players")); legacy.setTag("personalRewards",tag.getCompoundTag("personalRewards")); profiles.setTag("default",legacy); }
         String selected=tag.getString("profile"); activeProfile=QuestCore.validId(selected)?selected:"default"; selectProfile(activeProfile);
@@ -84,7 +94,7 @@ public final class QuestProgress extends WorldSavedData {
         return result;
     }
     public void complete(UUID id, String quest) {
-        if (completed(id).contains(quest)) return;
+        if (isCompleted(id,quest)) return;
         NBTTagCompound p = player(id);
         NBTTagList list = p.getTagList("completed", 8);
         list.appendTag(new NBTTagString(quest));
@@ -309,7 +319,7 @@ public final class QuestProgress extends WorldSavedData {
     }
     public boolean started(UUID id,String quest) {
         NBTTagCompound p=player(id);
-        if(completed(id).contains(quest) || p.getCompoundTag("started").getBoolean(quest)) return true;
+        if(isCompleted(id,quest) || p.getCompoundTag("started").getBoolean(quest)) return true;
         for(String field:new String[]{"tasks","kills"}) {
             NBTTagCompound values=p.getCompoundTag(field);
             for(Object raw:values.func_150296_c()) if(raw.toString().startsWith(quest+":") && (field.equals("kills")?values.getInteger(raw.toString()):values.getLong(raw.toString()))>0) return true;

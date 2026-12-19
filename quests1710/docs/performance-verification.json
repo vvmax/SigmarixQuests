@@ -1,0 +1,23 @@
+{
+  "version": "0.28.3-SNAPSHOT",
+  "baseline_commit": "62ebebf",
+  "scenario": {
+    "quests": 1024,
+    "completed_quests": 768,
+    "tasks": 4096,
+    "observe_calls_per_sample": 20,
+    "detect_calls_per_sample": 1,
+    "warmup_samples": 2,
+    "measurement_samples": 5,
+    "player_world": "Mockito; real Forge NBT and QuestService"
+  },
+  "baseline": {
+    "median_ms": 789.394304,
+    "min_ms": 741.398649
+  },
+  "optimized": {
+    "median_ms": 79.225051,
+    "min_ms": 50.48684
+  },
+  "limitations": "Synthetic polling benchmark; not a full server or reactor modpack profile."
+}

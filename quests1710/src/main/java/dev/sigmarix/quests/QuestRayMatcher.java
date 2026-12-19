@@ -16,7 +16,8 @@ public final class QuestRayMatcher {
             case "block_id": identity=net.minecraft.block.Block.blockRegistry.getNameForObject(world.getBlock(x,y,z)); break;
             case "block_entity_id": case "block_entity_class":
                 TileEntity tile=world.getTileEntity(x,y,z); if(tile==null) return false;
-                tag=new NBTTagCompound(); tile.writeToNBT(tag); identity=type(task).equals("block_entity_id")?tag.getString("id"):tile.getClass().getName(); break;
+                if(type(task).equals("block_entity_id")) { tag=new NBTTagCompound(); tile.writeToNBT(tag); identity=tag.getString("id"); }
+                else identity=tile.getClass().getName(); break;
             default: return false;
         }
         if(!task.target.equals(identity) || task.properties.isEmpty() && !task.ignoreDamage && world.getBlockMetadata(x,y,z)!=task.meta) return false;

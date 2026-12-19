@@ -110,16 +110,18 @@ public final class QuestsMod {
             if(PENDING_VIEWS.contains(id) && (last==null || ticks-last>=2)) { PENDING_VIEWS.remove(id); LAST_VIEW.put(id,(long)ticks); sendSnapshot(viewer,null); }
             try { service.observe((EntityPlayerMP)entry); } catch(RuntimeException ex) { if(ticks%1200==0) cpw.mods.fml.common.FMLLog.warning("Quest observation failed: %s",ex.toString()); }
         }
-        if(ticks%20==0) for(Object entry:MinecraftServer.getServer().getConfigurationManager().playerEntityList) {
+        for(Object entry:MinecraftServer.getServer().getConfigurationManager().playerEntityList) {
             EntityPlayerMP p=(EntityPlayerMP)entry;
-            try { service.detect(p); } catch(RuntimeException ex) { if(ticks%1200==0) cpw.mods.fml.common.FMLLog.warning("Quest detection failed: %s",ex.toString()); }
-            for(QuestCore.Quest q:service.quests.values()) {
-                if(service.progress().completed(p.getUniqueID()).contains(q.id)) { try { service.autoClaim(p,q); } catch(RuntimeException ex) { if(ticks%1200==0) cpw.mods.fml.common.FMLLog.warning("Quest auto-reward failed: %s",ex.toString()); } }
+            if(Math.floorMod(ticks+p.getEntityId(),20)!=0) continue;
+            boolean report=Math.floorMod(ticks+p.getEntityId(),1200)==0;
+            try { service.detect(p); } catch(RuntimeException ex) { if(report) cpw.mods.fml.common.FMLLog.warning("Quest detection failed: %s",ex.toString()); }
+            for(QuestCore.Quest q:service.periodicQuests()) {
+                if(service.progress().isCompleted(p.getUniqueID(),q.id)) { try { service.autoClaim(p,q); } catch(RuntimeException ex) { if(report) cpw.mods.fml.common.FMLLog.warning("Quest auto-reward failed: %s",ex.toString()); } }
                 if(q.autoComplete && service.active(p,q)) {
                 try { if(service.finish(p,q)) { QuestService.say(p,"Quest complete: "+q.title); } }
-                catch(RuntimeException ex) { if(ticks%1200==0) cpw.mods.fml.common.FMLLog.warning("Quest auto-completion failed for %s: %s",q.id,ex.toString()); }
+                catch(RuntimeException ex) { if(report) cpw.mods.fml.common.FMLLog.warning("Quest auto-completion failed for %s: %s",q.id,ex.toString()); }
             }
-                if(q.autoRepeat) { try { service.repeatAutomated(p.getUniqueID(),q,p.worldObj.getTotalWorldTime()); } catch(RuntimeException ex) { if(ticks%1200==0) cpw.mods.fml.common.FMLLog.warning("Quest repeat failed for %s: %s",q.id,ex.toString()); } }
+                if(q.autoRepeat) { try { service.repeatAutomated(p.getUniqueID(),q,p.worldObj.getTotalWorldTime()); } catch(RuntimeException ex) { if(report) cpw.mods.fml.common.FMLLog.warning("Quest repeat failed for %s: %s",q.id,ex.toString()); } }
             }
         }
     }

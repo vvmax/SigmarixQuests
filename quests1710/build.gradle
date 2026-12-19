@@ -4,7 +4,7 @@ plugins {
 }
 def previewConfigBackups=[:]
 group = 'dev.sigmarix'
-version = '0.28.2-SNAPSHOT'
+version = '0.28.3-SNAPSHOT'
 java {
     toolchain { languageVersion = JavaLanguageVersion.of(8) }
 }
@@ -88,6 +88,7 @@ sourceSets {
     }
 }
 tasks.register('forgeTest', JavaExec) {
+    if (providers.gradleProperty('questBenchmark').isPresent()) systemProperty 'quests.benchmark', 'true'
     dependsOn integrationTestClasses
     classpath = sourceSets.integrationTest.runtimeClasspath
     mainClass = 'dev.sigmarix.quests.ForgeTestLauncher'
@@ -276,8 +277,15 @@ tasks.register('prepareClientOnlySmoke') {
     }
 }
 
+tasks.register('extractClientSmokeMappings', Copy) {
+    from { zipTree(configurations.neiMappings.singleFile) }
+    include 'conf/fields.csv', 'conf/methods.csv'
+    eachFile { details -> details.path=details.name }
+    includeEmptyDirs=false
+    into layout.buildDirectory.dir('unpacked/conf')
+}
 tasks.register('remapClientSmokeHost', JavaExec) {
-    dependsOn 'clientOnlyJar'
+    dependsOn 'clientOnlyJar','extractClientSmokeMappings'
     classpath=sourceSets.clientPackTool.runtimeClasspath
     mainClass='dev.sigmarix.quests.packaging.ClientJarBuilder'
     javaLauncher=javaToolchains.launcherFor { languageVersion=JavaLanguageVersion.of(8) }
@@ -286,7 +294,7 @@ tasks.register('remapClientSmokeHost', JavaExec) {
         file('build/unpacked/conf/fields.csv').absolutePath,file('build/unpacked/conf/methods.csv').absolutePath
 }
 tasks.register('remapClientSmokeClient', JavaExec) {
-    dependsOn 'clientOnlyJar'
+    dependsOn 'clientOnlyJar','extractClientSmokeMappings'
     classpath=sourceSets.clientPackTool.runtimeClasspath
     mainClass='dev.sigmarix.quests.packaging.ClientJarBuilder'
     javaLauncher=javaToolchains.launcherFor { languageVersion=JavaLanguageVersion.of(8) }

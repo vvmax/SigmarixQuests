@@ -26,6 +26,7 @@ public class QuestSystemsTest {
         player=mock(EntityPlayerMP.class);
         when(player.getUniqueID()).thenReturn(UUID.randomUUID());
         when(player.getRNG()).thenReturn(new Random(1));
+        when(player.getLook(anyFloat())).thenReturn(net.minecraft.util.Vec3.createVectorHelper(0,0,1));
         player.inventory=new InventoryPlayer(player);
         player.inventoryContainer=mock(Container.class);
         player.worldObj=mock(World.class); java.lang.reflect.Field randomField=World.class.getDeclaredField("rand"); randomField.setAccessible(true); randomField.set(player.worldObj,new Random(1));
@@ -96,6 +97,85 @@ public class QuestSystemsTest {
         QuestItemFilter filter=new QuestItemFilter(); filter.type="ore"; filter.value="removedOre";
         filter.validate(true); assertFalse(filter.matches(new ItemStack(Items.stick)));
     }
+    @Test public void completionLookupTracksResetsProfilesTeamsAndReloads() {
+        UUID id=player.getUniqueID(); assertFalse(data.isCompleted(id,"cached"));
+        data.complete(id,"cached"); assertTrue(data.isCompleted(id,"cached"));
+        data.completed(id).clear(); assertTrue(data.isCompleted(id,"cached"));
+        data.profile("other"); assertFalse(data.isCompleted(id,"cached"));
+        data.complete(id,"other"); data.profile("default"); assertTrue(data.isCompleted(id,"cached"));
+        data.reset(id,"cached"); assertFalse(data.isCompleted(id,"cached"));
+        EntityPlayerMP other=teammate(); data.complete(id,"shared"); assertTrue(data.isCompleted(other.getUniqueID(),"shared"));
+        data.reset(other.getUniqueID(),"shared"); assertFalse(data.isCompleted(id,"shared"));
+        NBTTagCompound saved=new NBTTagCompound(); data.writeToNBT(saved); saved=(NBTTagCompound)saved.copy(); data.complete(id,"temporary");
+        assertTrue(data.isCompleted(id,"temporary")); data.readFromNBT(saved); assertFalse(data.isCompleted(id,"temporary"));
+    }
+    @Test public void timedObservationsShareRaysAndSkipUnrelatedQuests() {
+        QuestCore.Task first=task("observation","minecraft:stone",1,false); first.lookTicks=3;
+        QuestCore.Task second=task("observation","minecraft:dirt",1,false); second.lookTicks=3;
+        QuestCore.Quest unrelated=new QuestCore.Quest(); unrelated.id="unrelated";
+        QuestCore.Task dimension=new QuestCore.Task(); dimension.type="dimension"; unrelated.tasks.add(dimension);
+        service.quests.put(unrelated.id,unrelated);
+        when(player.worldObj.rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class))).thenReturn(new net.minecraft.util.MovingObjectPosition(1,2,3,1,net.minecraft.util.Vec3.createVectorHelper(1,2,3)));
+        when(player.worldObj.getBlock(1,2,3)).thenReturn(Blocks.stone);
+        service.observe(player); service.observe(player);
+        verify(player.worldObj,times(2)).rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class));
+        verify(service,never()).active(player,unrelated);
+        assertFalse(data.taskDone(player.getUniqueID(),quest.id,first.id));
+        service.observe(player); assertFalse(service.check(player,quest,false));
+        assertEquals(1,data.value(player.getUniqueID(),quest.id,first.id));
+        assertEquals(0,data.value(player.getUniqueID(),quest.id,second.id));
+    }
+    @Test public void ordinaryDetectionDoesNotCopyInventoryAndAnyTaskMarksOnlyWinner() {
+        final int[] copies={0}; ItemStack stack=new ItemStack(Items.stick);
+        stack.setTagCompound(new NBTTagCompound(){ @Override public net.minecraft.nbt.NBTBase copy(){ copies[0]++; return super.copy(); } });
+        player.inventory.mainInventory[0]=stack;
+        QuestCore.Task dimension=task("dimension",null,1,false); dimension.dimension=-1;
+        service.detect(player); assertEquals(0,copies[0]);
+        QuestCore.Task winner=task("dimension",null,1,false); winner.dimension=0; quest.anyTask=true;
+        assertTrue(service.check(player,quest,true));
+        assertFalse(data.taskDone(player.getUniqueID(),quest.id,dimension.id));
+        assertTrue(data.taskDone(player.getUniqueID(),quest.id,winner.id));
+        assertEquals(0,copies[0]);
+    }
+    @Test public void automationSelectorsRebuildAfterRevisionAndBookReplacement() {
+        assertTrue(service.periodicQuests().isEmpty());
+        quest.autoComplete=true; service.revision++; assertEquals(Collections.singletonList(quest),service.periodicQuests());
+        quest.autoComplete=false; QuestCore.Reward r=new QuestCore.Reward(); r.auto="enabled"; quest.rewards.add(r);
+        service.revision++; assertEquals(1,service.periodicQuests().size());
+        r.auto="disabled"; service.revision++; assertTrue(service.periodicQuests().isEmpty());
+        r.auto="inherit"; service.book.defaultAutoClaim="no_toast"; service.revision++; assertEquals(1,service.periodicQuests().size());
+        service.quests=new LinkedHashMap<String,QuestCore.Quest>(); assertTrue(service.periodicQuests().isEmpty());
+    }
+    @Test public void serverRayUsesEyeAndWorldApi() {
+        player.posX=1; player.posY=2; player.posZ=3; when(player.getEyeHeight()).thenReturn(1.5F);
+        QuestServerRay.trace(player,6,1);
+        org.mockito.ArgumentCaptor<net.minecraft.util.Vec3> start=org.mockito.ArgumentCaptor.forClass(net.minecraft.util.Vec3.class),end=org.mockito.ArgumentCaptor.forClass(net.minecraft.util.Vec3.class);
+        verify(player.worldObj).rayTraceBlocks(start.capture(),end.capture());
+        assertEquals(1,start.getValue().xCoord,0); assertEquals(3.5,start.getValue().yCoord,0);
+        assertEquals(3,start.getValue().zCoord,0); assertEquals(9,end.getValue().zCoord,0);
+        verify(player,never()).rayTrace(anyDouble(),anyFloat());
+    }
+    @Test public void tileClassObservationDoesNotSerializeReactorNbt() {
+        net.minecraft.tileentity.TileEntity tile=mock(net.minecraft.tileentity.TileEntity.class);
+        when(player.worldObj.getTileEntity(1,2,3)).thenReturn(tile);
+        QuestCore.Task t=task("observation",tile.getClass().getName(),1,false); t.matchType="block_entity_class"; t.ignoreDamage=true;
+        assertTrue(QuestRayMatcher.block(t,player.worldObj,1,2,3));
+        verify(tile,never()).writeToNBT(any(NBTTagCompound.class));
+    }
+    @Test public void largeBookPollingBenchmark() {
+        if(!Boolean.getBoolean("quests.benchmark")) return;
+        QuestService measured=new QuestService(new File("unused-benchmark.json")) { @Override public QuestProgress progress(){ return data; } };
+        measured.quests=new LinkedHashMap<String,QuestCore.Quest>();
+        for(int i=0;i<1024;i++) {
+            QuestCore.Quest q=new QuestCore.Quest(); q.id="bench"+i; q.title="Benchmark quest "+i;
+            for(int j=0;j<4;j++) { QuestCore.Task t=new QuestCore.Task(); t.id="t"+j; t.type="dimension"; t.dimension=-1; q.tasks.add(t); }
+            measured.quests.put(q.id,q); if(i<768) data.complete(player.getUniqueID(),q.id);
+        }
+        long[] samples=new long[5];
+        for(int n=-2;n<5;n++) { long start=System.nanoTime(); for(int tick=0;tick<20;tick++) measured.observe(player); measured.detect(player); long elapsed=System.nanoTime()-start; if(n>=0)samples[n]=elapsed; }
+        Arrays.sort(samples);
+        System.out.println("POLL_BENCHMARK: 1024 quests, 768 completed, 4096 tasks, 20 observe + detect; median_ms="+(samples[2]/1000000.0)+" min_ms="+(samples[0]/1000000.0));
+    }
     @Test public void nativeCustomRewardPostsServerEventWithoutRequiringNamedHookAndRejectsReplay() throws Exception{
         task("check",null,1,false);QuestCore.Reward reward=new QuestCore.Reward();reward.id="custom_native";reward.type="custom";quest.rewards.add(reward);CustomRewardListener listener=new CustomRewardListener();
         java.lang.reflect.Field controllerField=cpw.mods.fml.common.Loader.class.getDeclaredField("modController");controllerField.setAccessible(true);Object old=controllerField.get(cpw.mods.fml.common.Loader.instance());cpw.mods.fml.common.LoadController controller=new cpw.mods.fml.common.LoadController(cpw.mods.fml.common.Loader.instance());java.lang.reflect.Field activeField=controller.getClass().getDeclaredField("activeContainer");activeField.setAccessible(true);cpw.mods.fml.common.ModMetadata metadata=new cpw.mods.fml.common.ModMetadata();metadata.modId="quest-event-tests";metadata.name="Quest event tests";activeField.set(controller,new cpw.mods.fml.common.DummyModContainer(metadata));controllerField.set(cpw.mods.fml.common.Loader.instance(),controller);try{net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(listener);}finally{controllerField.set(cpw.mods.fml.common.Loader.instance(),old);}
@@ -149,7 +229,7 @@ public class QuestSystemsTest {
     }
     @Test public void repeatingAnObservationRequiresFreshTicksAndCompletionEventSeesItsTimestamp() {
         QuestCore.Task task=task("observation","minecraft:stone",1,false); task.lookTicks=3; quest.repeatable=true;
-        net.minecraft.util.MovingObjectPosition hit=new net.minecraft.util.MovingObjectPosition(1,2,3,1,net.minecraft.util.Vec3.createVectorHelper(1,2,3)); when(player.rayTrace(8,1)).thenReturn(hit); when(player.worldObj.getBlock(1,2,3)).thenReturn(Blocks.stone);
+        net.minecraft.util.MovingObjectPosition hit=new net.minecraft.util.MovingObjectPosition(1,2,3,1,net.minecraft.util.Vec3.createVectorHelper(1,2,3)); when(player.worldObj.rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class))).thenReturn(hit); when(player.worldObj.getBlock(1,2,3)).thenReturn(Blocks.stone);
         java.util.function.Consumer<QuestEvents.Event> listener=event->{ if(event.quest.equals(quest.id)) assertEquals(100,data.completedAt(event.player,event.quest)); }; QuestEvents.on("quest_completed",listener);
         try { for(int i=0;i<3;i++) service.observe(player); assertTrue(service.finish(player,quest)); service.claim(player,quest,Collections.<Integer>emptyList()); service.repeat(player,quest); service.observe(player); assertFalse(service.check(player,quest,false)); service.observe(player); service.observe(player); assertTrue(service.check(player,quest,false)); }
         finally { QuestEvents.off("quest_completed",listener); }
@@ -381,7 +461,7 @@ public class QuestSystemsTest {
             assertTrue(data.completed(player.getUniqueID()).contains(quest.id));
             assertFalse(tile.detectPlayers(Collections.emptyList()));
             tile.bindingProfile="another-profile";
-            EntityPlayerMP other=mock(EntityPlayerMP.class); when(other.getUniqueID()).thenReturn(UUID.randomUUID());
+            EntityPlayerMP other=mock(EntityPlayerMP.class); when(other.getLook(anyFloat())).thenReturn(net.minecraft.util.Vec3.createVectorHelper(0,0,1)); when(other.getUniqueID()).thenReturn(UUID.randomUUID());
             assertTrue(tile.detectPlayers(Collections.singletonList(other))); assertEquals(0,data.value(other.getUniqueID(),quest.id,target.id));
         } finally { QuestsMod.service=null; }
     }
@@ -507,7 +587,7 @@ public class QuestSystemsTest {
         task("biome","Plains",1,false); task("location",null,1,false);
         task("interaction","minecraft:stone",1,false); QuestCore.Task observation=task("observation","minecraft:stone",1,false);
         when(player.worldObj.getBiomeGenForCoords(0,0)).thenReturn(net.minecraft.world.biome.BiomeGenBase.plains);
-        when(player.rayTrace(8,1)).thenReturn(new net.minecraft.util.MovingObjectPosition(1,2,3,1,net.minecraft.util.Vec3.createVectorHelper(1,2,3)));
+        when(player.worldObj.rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class))).thenReturn(new net.minecraft.util.MovingObjectPosition(1,2,3,1,net.minecraft.util.Vec3.createVectorHelper(1,2,3)));
         when(player.worldObj.getBlock(1,2,3)).thenReturn(Blocks.stone);
         assertFalse(service.check(player,quest,false)); service.credit(player,"interaction","minecraft:stone",1);
         assertTrue(service.check(player,quest,false));
@@ -580,10 +660,10 @@ public class QuestSystemsTest {
     @Test public void observationTimerRequiresConsecutiveServerTicks() {
         QuestCore.Task t=task("observation","minecraft:stone",1,false); t.lookTicks=3;
         net.minecraft.util.MovingObjectPosition hit=new net.minecraft.util.MovingObjectPosition(1,2,3,1,net.minecraft.util.Vec3.createVectorHelper(1,2,3));
-        when(player.rayTrace(8,1)).thenReturn(hit); when(player.worldObj.getBlock(1,2,3)).thenReturn(Blocks.stone);
+        when(player.worldObj.rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class))).thenReturn(hit); when(player.worldObj.getBlock(1,2,3)).thenReturn(Blocks.stone);
         service.observe(player); service.observe(player); assertFalse(service.check(player,quest,false));
-        when(player.rayTrace(8,1)).thenReturn(null); service.observe(player);
-        when(player.rayTrace(8,1)).thenReturn(hit); service.observe(player); service.observe(player); assertFalse(service.check(player,quest,false));
+        when(player.worldObj.rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class))).thenReturn(null); service.observe(player);
+        when(player.worldObj.rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class))).thenReturn(hit); service.observe(player); service.observe(player); assertFalse(service.check(player,quest,false));
         service.observe(player); assertTrue(service.check(player,quest,false));
     }
     @Test public void boxLocationsRespectBoundsAndOptionalDimensionCheck() {
@@ -621,7 +701,7 @@ public class QuestSystemsTest {
         assertTrue(service.unlocked(player.getUniqueID(),next)); assertFalse(service.check(player,quest,true));
     }
     private EntityPlayerMP teammate() {
-        EntityPlayerMP other=mock(EntityPlayerMP.class); when(other.getUniqueID()).thenReturn(UUID.randomUUID()); when(other.getRNG()).thenReturn(new Random(2));
+        EntityPlayerMP other=mock(EntityPlayerMP.class); when(other.getLook(anyFloat())).thenReturn(net.minecraft.util.Vec3.createVectorHelper(0,0,1)); when(other.getUniqueID()).thenReturn(UUID.randomUUID()); when(other.getRNG()).thenReturn(new Random(2));
         other.inventory=new InventoryPlayer(other); other.inventoryContainer=mock(Container.class); other.worldObj=player.worldObj;
         data.createTeam(player.getUniqueID(),"Test"); data.invite(player.getUniqueID(),other.getUniqueID()); data.join(other.getUniqueID(),player.getUniqueID()); return other;
     }
@@ -771,7 +851,7 @@ public class QuestSystemsTest {
     @Test public void deviceContainerRejectsForeignPlayersAndRemovedTiles() {
         QuestDevice tile=new QuestDevice(); tile.owner=player.getUniqueID(); tile.setWorldObj(player.worldObj); when(player.worldObj.getTileEntity(0,0,0)).thenReturn(tile);
         QuestDeviceContainer container=new QuestDeviceContainer(player,tile); assertTrue(container.canInteractWith(player));
-        EntityPlayerMP other=mock(EntityPlayerMP.class); when(other.getUniqueID()).thenReturn(UUID.randomUUID()); assertFalse(container.canInteractWith(other));
+        EntityPlayerMP other=mock(EntityPlayerMP.class); when(other.getLook(anyFloat())).thenReturn(net.minecraft.util.Vec3.createVectorHelper(0,0,1)); when(other.getUniqueID()).thenReturn(UUID.randomUUID()); assertFalse(container.canInteractWith(other));
         when(other.canCommandSenderUseCommand(2,"quests.edit")).thenReturn(true); assertTrue(container.canInteractWith(other));
         when(player.worldObj.getTileEntity(0,0,0)).thenReturn(null); assertFalse(container.canInteractWith(player));
     }
@@ -1034,8 +1114,8 @@ public class QuestSystemsTest {
         QuestStorage crates=new QuestStorage(true); assertFalse(crates.isItemValidForSlot(0,new ItemStack(Items.iron_ingot))); assertEquals(54,crates.getSizeInventory());
     }
     @Test public void teammateLookingElsewhereDoesNotResetAnotherPlayersObservationTimer() {
-        EntityPlayerMP other=teammate(); QuestCore.Task observe=task("observation","minecraft:stone",1,false); observe.lookTicks=3; observe.ignoreDamage=true;
-        when(player.rayTrace(anyDouble(),anyFloat())).thenReturn(new net.minecraft.util.MovingObjectPosition(1,2,3,1,net.minecraft.util.Vec3.createVectorHelper(1,2,3)));
+        EntityPlayerMP other=teammate(); other.posX=10; QuestCore.Task observe=task("observation","minecraft:stone",1,false); observe.lookTicks=3; observe.ignoreDamage=true;
+        when(player.worldObj.rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class))).thenAnswer(call->((net.minecraft.util.Vec3)call.getArguments()[0]).xCoord<5?new net.minecraft.util.MovingObjectPosition(1,2,3,1,net.minecraft.util.Vec3.createVectorHelper(1,2,3)):null);
         when(player.worldObj.getBlock(1,2,3)).thenReturn(Blocks.stone);
         service.observe(player); service.observe(other); service.observe(player); assertFalse(service.check(player,quest,false));
         service.clearObservations(player.getUniqueID()); service.observe(player); assertFalse(service.check(player,quest,false));

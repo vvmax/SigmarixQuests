@@ -24,6 +24,24 @@ public class QuestService {
     public Map<String, QuestCore.Quest> quests = Collections.emptyMap();
     public long revision;
     private final Map<UUID,Map<String,Integer>> lookTimers=new HashMap<UUID,Map<String,Integer>>();
+    private Map<String,QuestCore.Quest> indexedQuests;
+    private long indexedRevision=Long.MIN_VALUE;
+    private final List<QuestCore.Quest> observationQuests=new ArrayList<QuestCore.Quest>(),automationQuests=new ArrayList<QuestCore.Quest>();
+    private void indexRuntime() {
+        if(indexedQuests==quests && indexedRevision==revision) return;
+        observationQuests.clear(); automationQuests.clear();
+        for(QuestCore.Quest quest:quests.values()) {
+            for(QuestCore.Task task:quest.tasks) if(task.type.equals("observation")) { observationQuests.add(quest); break; }
+            boolean automated=quest.autoComplete || quest.autoRepeat || quest.autoClaim;
+            for(QuestCore.Reward reward:quest.rewards) {
+                String mode=reward.auto.equals("inherit")?(quest.autoClaim?"enabled":book.defaultAutoClaim):reward.auto;
+                if(mode.equals("enabled") || mode.equals("no_toast") || mode.equals("invisible")) automated=true;
+            }
+            if(automated) automationQuests.add(quest);
+        }
+        indexedQuests=quests; indexedRevision=revision;
+    }
+    public List<QuestCore.Quest> periodicQuests() { indexRuntime(); return Collections.unmodifiableList(automationQuests); }
     private File config;
     private QuestBookFiles.Loaded fileLayout;
     private final File defaultConfig;
@@ -151,16 +169,16 @@ public class QuestService {
     public boolean active(EntityPlayerMP p, QuestCore.Quest q) {
         return p!=null && active(p.getUniqueID(),q);
     }
-    public boolean active(UUID player,QuestCore.Quest quest) { return player!=null && quest!=null && !progress().completed(player).contains(quest.id) && unlocked(player,quest); }
+    public boolean active(UUID player,QuestCore.Quest quest) { return player!=null && quest!=null && !progress().isCompleted(player,quest.id) && unlocked(player,quest); }
     public QuestDependencies dependencies(final UUID id) {
         final QuestProgress data=progress();
         return new QuestDependencies(book,quests,new QuestDependencies.Progress() {
-            public boolean completed(String quest) { return data.completed(id).contains(quest); }
+            public boolean completed(String quest) { return data.isCompleted(id,quest); }
             public boolean started(String quest) { return data.started(id,quest); }
             public boolean task(String quest,String task,boolean started) {
                 QuestCore.Quest q=quests.get(quest); if(q==null) return false;
                 for(QuestCore.Task t:q.tasks) if(t.id.equals(task)) {
-                    boolean complete=data.taskDone(id,quest,task) || data.value(id,quest,task)>=t.count || !q.anyTask && data.completed(id).contains(quest);
+                    boolean complete=data.taskDone(id,quest,task) || data.value(id,quest,task)>=t.count || !q.anyTask && data.isCompleted(id,quest);
                     return started ? complete || data.value(id,quest,task)>0 : complete;
                 }
                 return false;
@@ -172,7 +190,7 @@ public class QuestService {
         QuestDependencies graph=dependencies(id);
         return graph.chapter(chapter,false)?"complete":graph.chapter(chapter,true)?"started":"not_started";
     }
-    public boolean visible(UUID viewer,QuestCore.Quest quest) { return QuestPresentation.visibleChapter(book,quest.chapter) && (!quest.hidden || progress().completed(viewer).contains(quest.id) || unlocked(viewer,quest)); }
+    public boolean visible(UUID viewer,QuestCore.Quest quest) { return QuestPresentation.visibleChapter(book,quest.chapter) && (!quest.hidden || progress().isCompleted(viewer,quest.id) || unlocked(viewer,quest)); }
     public boolean bindable(UUID viewer,String reference) {
         validateProgressReference(reference);
         if(reference.equals("book:")) return true;
@@ -188,7 +206,7 @@ public class QuestService {
     public int objectPercent(UUID owner,String reference){try{validateProgressReference(reference);}catch(IllegalArgumentException missing){return 0;}if(reference.equals("book:")){long sum=0;for(QuestCore.Chapter chapter:book.chapters)sum+=chapterPercent(owner,chapter);return meanPercent(sum,book.chapters.size(),0);}if(reference.startsWith("chapter:")){QuestCore.Chapter chapter=QuestPresentation.chapter(book,reference.substring(8));return chapter==null?0:chapterPercent(owner,chapter);}if(reference.startsWith("task:")){String[] parts=reference.substring(5).split("/",-1);QuestCore.Quest quest=quests.get(parts[0]);for(QuestCore.Task task:quest.tasks)if(task.id.equals(parts[1]))return taskPercent(owner,quest,task);return 0;}QuestCore.Quest quest=quests.get(reference.startsWith("quest:")?reference.substring(6):reference);return quest==null?0:questPercent(owner,quest);}
     private static int meanPercent(long sum,int count,int empty){return count<=0?empty:sum<=0?0:sum>=count*100L?100:Math.max(1,(int)(sum/count));}
     private int chapterPercent(UUID owner,QuestCore.Chapter chapter){if(chapter.alwaysInvisible)return 100;long sum=0;int count=0;for(QuestCore.Quest quest:quests.values())if(quest.chapter.equals(chapter.id) && QuestCore.required(quest)){sum+=questPercent(owner,quest);count++;}for(QuestCore.Chapter child:book.chapters)if(child.parent.equals(chapter.id)){sum+=chapterPercent(owner,child);count++;}return meanPercent(sum,count,100);}
-    private int questPercent(UUID owner,QuestCore.Quest quest){if(progress().completed(owner).contains(quest.id))return 100;if(!unlocked(owner,quest))return 0;if(quest.tasks.isEmpty())return 100;long sum=0;for(QuestCore.Task task:quest.tasks){int percent=taskPercent(owner,quest,task);if(quest.anyTask && quest.tasks.size()>1){if(percent==100)return 100;}else sum+=percent;}return quest.anyTask && quest.tasks.size()>1?0:meanPercent(sum,quest.tasks.size(),0);}
+    private int questPercent(UUID owner,QuestCore.Quest quest){if(progress().isCompleted(owner,quest.id))return 100;if(!unlocked(owner,quest))return 0;if(quest.tasks.isEmpty())return 100;long sum=0;for(QuestCore.Task task:quest.tasks){int percent=taskPercent(owner,quest,task);if(quest.anyTask && quest.tasks.size()>1){if(percent==100)return 100;}else sum+=percent;}return quest.anyTask && quest.tasks.size()>1?0:meanPercent(sum,quest.tasks.size(),0);}
     private int taskPercent(UUID owner,QuestCore.Quest quest,QuestCore.Task task){if(dependencies(owner).satisfied("task:"+quest.id+"/"+task.id,false))return 100;long value=progress().value(owner,quest.id,task.id);if(value==0 && task.type.equals("kill"))value=progress().kills(owner,quest.id,quest.tasks.indexOf(task));return value<=0?0:value>=task.count?100:Math.max(1,(int)(value*100D/task.count));}
     public double objectProgress(UUID owner,String reference) {
         try { validateProgressReference(reference); } catch(IllegalArgumentException missing) { return 0; }
@@ -205,7 +223,7 @@ public class QuestService {
         return questProgress(owner,quests.get(reference.startsWith("quest:")?reference.substring(6):reference));
     }
     private double questProgress(UUID owner,QuestCore.Quest quest) {
-        if(progress().completed(owner).contains(quest.id)) return 1;
+        if(progress().isCompleted(owner,quest.id)) return 1;
         double result=0;
         for(QuestCore.Task task:quest.tasks) { double value=taskProgress(owner,quest,task); result=quest.anyTask?Math.max(result,value):result+value; }
         return quest.anyTask?result:result/Math.max(1,quest.tasks.size());
@@ -218,7 +236,7 @@ public class QuestService {
     public boolean objectComplete(UUID owner,String reference) {
         try { validateProgressReference(reference); } catch(IllegalArgumentException missing) { return false; }
         if(!reference.equals("book:")) return dependencies(owner).satisfied(reference,false);
-        for(QuestCore.Quest quest:quests.values()) if(QuestCore.required(quest) && !progress().completed(owner).contains(quest.id)) return false;
+        for(QuestCore.Quest quest:quests.values()) if(QuestCore.required(quest) && !progress().isCompleted(owner,quest.id)) return false;
         return true;
     }
     public String objectTitle(String reference) {
@@ -335,8 +353,11 @@ public class QuestService {
             default: return false;
         }
     }
-    private boolean looking(EntityPlayerMP p,QuestCore.Task t) {
-        double distance=Math.min(t.radius,64); MovingObjectPosition blockHit=QuestServerRay.trace(p,distance,1);
+    private boolean looking(EntityPlayerMP p,QuestCore.Task t) { return looking(p,t,null); }
+    private boolean looking(EntityPlayerMP p,QuestCore.Task t,Map<Double,MovingObjectPosition> rays) {
+        double distance=Math.min(t.radius,64); MovingObjectPosition blockHit;
+        if(rays!=null && rays.containsKey(distance)) blockHit=rays.get(distance);
+        else { blockHit=QuestServerRay.trace(p,distance,1); if(rays!=null) rays.put(distance,blockHit); }
         if(!QuestRayMatcher.entity(t)) return blockHit!=null && blockHit.typeOfHit==MovingObjectPosition.MovingObjectType.BLOCK && QuestRayMatcher.block(t,p.worldObj,blockHit.blockX,blockHit.blockY,blockHit.blockZ);
         Vec3 eye=Vec3.createVectorHelper(p.posX,p.posY+p.getEyeHeight(),p.posZ),look=p.getLook(1),end=eye.addVector(look.xCoord*distance,look.yCoord*distance,look.zCoord*distance);
         double closest=blockHit==null?distance:eye.distanceTo(blockHit.hitVec); net.minecraft.entity.Entity target=null;
@@ -358,9 +379,11 @@ public class QuestService {
     }
     public void clearObservations(UUID id) { lookTimers.remove(id); }
     public void observe(EntityPlayerMP player) {
+        indexRuntime(); if(observationQuests.isEmpty()) { lookTimers.remove(player.getUniqueID()); return; }
+        Map<Double,MovingObjectPosition> rays=new HashMap<Double,MovingObjectPosition>();
         Map<String,Integer> timers=lookTimers.computeIfAbsent(player.getUniqueID(),id->new HashMap<String,Integer>()); Set<String> active=new HashSet<String>();
-        for(QuestCore.Quest quest:QuestServerRay.timed(quests)) if(active(player,quest)) for(QuestCore.Task task:quest.tasks) if(task.type.equals("observation") && task.lookTicks>0 && (!task.sticky || counter(player,quest,task)<task.count)) {
-            String key=quest.id+":"+task.id; active.add(key); boolean looking=looking(player,task);
+        for(QuestCore.Quest quest:observationQuests) if(active(player,quest)) for(QuestCore.Task task:quest.tasks) if(task.type.equals("observation") && task.lookTicks>0 && (!task.sticky || counter(player,quest,task)<task.count)) {
+            String key=quest.id+":"+task.id; active.add(key); boolean looking=looking(player,task,rays);
             int ticks=looking?Math.min(task.lookTicks,timers.getOrDefault(key,0)+1):0; timers.put(key,ticks);
             if(looking) { progress().start(player.getUniqueID(),quest.id); progress().startTask(player.getUniqueID(),quest.id,task.id); }
             if(ticks>=task.lookTicks && task.sticky) progress().add(player.getUniqueID(),quest.id,task.id,task.count,task.count);
@@ -378,8 +401,7 @@ public class QuestService {
             boolean persistent=counter(p,q,t)>=t.count;
             boolean readOnly=!t.type.equals("check") && (!t.type.equals("item") && !t.type.equals("xp") && !t.type.equals("fluid") && !t.type.equals("emc") || !t.consume);
             if(!persistent && readOnly) {
-                QuestCore.Quest one=JSON.fromJson(JSON.toJson(q),QuestCore.Quest.class); one.anyTask=false; one.tasks=Collections.singletonList(t);
-                persistent=check(p,one,false);
+                persistent=checkTasks(p,q,Collections.singletonList(t),false);
             }
             if(persistent) progress().markTask(p.getUniqueID(),q.id,t.id);
         }
@@ -389,20 +411,22 @@ public class QuestService {
         if (!active(p,q)) return false;
         if(q.anyTask && !q.tasks.isEmpty()) {
             for(QuestCore.Task t:q.tasks) {
-                QuestCore.Quest single=JSON.fromJson(JSON.toJson(q),QuestCore.Quest.class);
-                single.anyTask=false; single.tasks=Collections.singletonList(t);
-                if(check(p,single,commit)) return true;
+                if(checkTasks(p,q,Collections.singletonList(t),commit)) return true;
             }
             return false;
         }
-        ItemStack[] reserved = copy(p.inventory.mainInventory), result = copy(p.inventory.mainInventory);
+        return checkTasks(p,q,q.tasks,commit);
+    }
+    private boolean checkTasks(EntityPlayerMP p,QuestCore.Quest q,List<QuestCore.Task> tasks,boolean commit) {
+        ItemStack[] reserved=null,result=null;
         List<ItemStack> containers = new ArrayList<ItemStack>();
-        int xp = XP.total(p.experienceLevel, p.experience), xpResult = xp, xpOriginal = xp;
+        int xp=0,xpResult=0,xpOriginal=0; boolean xpLoaded=false;
         boolean emcLoaded=false; double emcOriginal=0,emcReserved=0,emcResult=0;
-        for (QuestCore.Task t : q.tasks) {
+        for (QuestCore.Task t : tasks) {
             if(t.sticky && progress().taskDone(p.getUniqueID(),q.id,t.id)) continue;
             if (t.type.equals("item")) {
                 if(t.craftingOnly) { if(counter(p,q,t)<t.count) return false; else continue; }
+                if(reserved==null) { reserved=copy(p.inventory.mainInventory); result=copy(p.inventory.mainInventory); }
                 long remaining = Math.max(0,t.count-(t.consume||t.craftingOnly?counter(p,q,t):0));
                 for (int i=0; i<reserved.length && remaining>0; i++) if (matches(reserved[i],t)) {
                     int take = (int)Math.min(remaining,reserved[i].stackSize); remaining -= take; reduce(reserved,i,take);
@@ -410,6 +434,7 @@ public class QuestService {
                 }
                 if (remaining != 0) return false;
             } else if (t.type.equals("fluid")) {
+                if(reserved==null) { reserved=copy(p.inventory.mainInventory); result=copy(p.inventory.mainInventory); }
                 if(!QuestFluids.reserve(t,Math.max(0,t.count-counter(p,q,t)),reserved,result,containers)) return false;
             } else if(t.type.equals("emc")) {
                 long needed=Math.max(0,t.count-(t.consume?counter(p,q,t):0)); if(needed==0) continue;
@@ -418,6 +443,7 @@ public class QuestService {
                 emcReserved=QuestProjectE.subtract(emcReserved,needed);
                 if(t.consume) emcResult=QuestProjectE.subtract(emcResult,needed);
             } else if (t.type.equals("xp")) {
+                if(!xpLoaded) { xpOriginal=xpResult=xp=XP.total(p.experienceLevel,p.experience); xpLoaded=true; }
                 long needed=Math.max(0,t.count-counter(p,q,t));
                 int cost;
                 if (t.levels) { int level = XP.level(xp); if (level<needed) return false; cost=XP.base(level)-XP.base(level-(int)needed); }
@@ -427,11 +453,11 @@ public class QuestService {
         }
         if (commit) {
             if(emcLoaded && emcResult!=emcOriginal) setEmc(p,emcResult);
-            System.arraycopy(result,0,p.inventory.mainInventory,0,result.length);
+            if(result!=null) System.arraycopy(result,0,p.inventory.mainInventory,0,result.length);
             if(xpResult != xpOriginal) XP.set(p,xpResult);
             for (ItemStack empty : containers) give(p,empty);
             p.inventory.markDirty(); p.inventoryContainer.detectAndSendChanges();
-            for(QuestCore.Task t:q.tasks) progress().markTask(p.getUniqueID(),q.id,t.id);
+            for(QuestCore.Task t:tasks) progress().markTask(p.getUniqueID(),q.id,t.id);
             progress().timestamp(p.getUniqueID(),q.id,p.worldObj.getTotalWorldTime()); progress().complete(p.getUniqueID(),q.id); completionNotifications(p,q);
         }
         return true;
@@ -536,14 +562,14 @@ public class QuestService {
         return false;
     }
     public int claimAll(EntityPlayerMP player){
-        int claimed=0;UUID id=player.getUniqueID();for(QuestCore.Quest q:book.quests){if(!progress().completed(id).contains(q.id))continue;
+        int claimed=0;UUID id=player.getUniqueID();for(QuestCore.Quest q:book.quests){if(!progress().isCompleted(id,q.id))continue;
             for(int i=0;i<q.rewards.size();i++){QuestCore.Reward root=q.rewards.get(i);if(hasChoice(root) || progress().rewardClaimed(id,q.id,rewardId(root,i),individual(q,root)))continue;
                 claimReward(player,q,rewardId(root,i),Collections.<Integer>emptyList());claimed++;
             }
         }return claimed;
     }
     public void autoClaim(EntityPlayerMP p,QuestCore.Quest q) {
-        if(!progress().completed(p.getUniqueID()).contains(q.id) || claimed(p.getUniqueID(),q)) return;
+        if(!progress().isCompleted(p.getUniqueID(),q.id) || claimed(p.getUniqueID(),q)) return;
         claim(p,q,Collections.<Integer>emptyList(),null,true);
     }
     public void validateCollectorReward(QuestCore.Quest quest,String reward) {
@@ -563,7 +589,7 @@ public class QuestService {
     }
     public boolean collectStored(UUID owner,QuestCore.Quest quest,String reward,Random random,java.util.function.Predicate<List<ItemStack>> capacity,java.util.function.Consumer<ItemStack> sink) {
         validateCollectorReward(quest,reward);
-        if(!progress().completed(owner).contains(quest.id)) return false;
+        if(!progress().isCompleted(owner,quest.id)) return false;
         for(int i=0;i<quest.rewards.size();i++) {
             QuestCore.Reward root=quest.rewards.get(i); String id=rewardId(root,i);
             if(!root.type.equals("item") || root.onlyOne || !reward.isEmpty() && !id.equals(reward) || progress().rewardClaimed(owner,quest.id,id,individual(quest,root))) continue;
@@ -648,7 +674,7 @@ public class QuestService {
     }
     private void claim(EntityPlayerMP p,QuestCore.Quest q,List<Integer> choices,java.util.function.Consumer<ItemStack> itemSink,boolean automatic,String rootId,java.util.function.Predicate<List<ItemStack>> capacity) {
         QuestProgress data=progress(); UUID id=p.getUniqueID();
-        if (!data.completed(id).contains(q.id) || claimed(id,q)) throw new IllegalArgumentException("Reward unavailable");
+        if (!data.isCompleted(id,q.id) || claimed(id,q)) throw new IllegalArgumentException("Reward unavailable");
         List<QuestCore.Reward> leaves=new ArrayList<QuestCore.Reward>(); Iterator<Integer> selected=choices.iterator();
         List<Integer> pending=new ArrayList<Integer>();Set<Integer> silentRewards=new HashSet<Integer>(); boolean allShared=true; int[] budget={0};
         for(int i=0;i<q.rewards.size();i++) {
@@ -777,7 +803,7 @@ public class QuestService {
     }
     public boolean repeatAutomated(UUID owner,QuestCore.Quest quest,long worldTime) {
         QuestProgress data=progress();
-        if(!quest.repeatable || !data.completed(owner).contains(quest.id) || !claimed(owner,quest) || worldTime-data.completedAt(owner,quest.id)<(long)quest.cooldownSeconds*20) return false;
+        if(!quest.repeatable || !data.isCompleted(owner,quest.id) || !claimed(owner,quest) || worldTime-data.completedAt(owner,quest.id)<(long)quest.cooldownSeconds*20) return false;
         for(UUID member:data.members(owner)) if(!claimed(member,quest)) return false;
         resetRepeat(owner,quest); return true;
     }
