@@ -336,7 +336,7 @@ public class QuestService {
         }
     }
     private boolean looking(EntityPlayerMP p,QuestCore.Task t) {
-        double distance=Math.min(t.radius,64); MovingObjectPosition blockHit=p.rayTrace(distance,1);
+        double distance=Math.min(t.radius,64); MovingObjectPosition blockHit=QuestServerRay.trace(p,distance,1);
         if(!QuestRayMatcher.entity(t)) return blockHit!=null && blockHit.typeOfHit==MovingObjectPosition.MovingObjectType.BLOCK && QuestRayMatcher.block(t,p.worldObj,blockHit.blockX,blockHit.blockY,blockHit.blockZ);
         Vec3 eye=Vec3.createVectorHelper(p.posX,p.posY+p.getEyeHeight(),p.posZ),look=p.getLook(1),end=eye.addVector(look.xCoord*distance,look.yCoord*distance,look.zCoord*distance);
         double closest=blockHit==null?distance:eye.distanceTo(blockHit.hitVec); net.minecraft.entity.Entity target=null;
@@ -359,7 +359,7 @@ public class QuestService {
     public void clearObservations(UUID id) { lookTimers.remove(id); }
     public void observe(EntityPlayerMP player) {
         Map<String,Integer> timers=lookTimers.computeIfAbsent(player.getUniqueID(),id->new HashMap<String,Integer>()); Set<String> active=new HashSet<String>();
-        for(QuestCore.Quest quest:quests.values()) if(active(player,quest)) for(QuestCore.Task task:quest.tasks) if(task.type.equals("observation") && task.lookTicks>0 && (!task.sticky || counter(player,quest,task)<task.count)) {
+        for(QuestCore.Quest quest:QuestServerRay.timed(quests)) if(active(player,quest)) for(QuestCore.Task task:quest.tasks) if(task.type.equals("observation") && task.lookTicks>0 && (!task.sticky || counter(player,quest,task)<task.count)) {
             String key=quest.id+":"+task.id; active.add(key); boolean looking=looking(player,task);
             int ticks=looking?Math.min(task.lookTicks,timers.getOrDefault(key,0)+1):0; timers.put(key,ticks);
             if(looking) { progress().start(player.getUniqueID(),quest.id); progress().startTask(player.getUniqueID(),quest.id,task.id); }

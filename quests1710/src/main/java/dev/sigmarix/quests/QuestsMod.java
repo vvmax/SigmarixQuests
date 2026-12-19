@@ -358,7 +358,7 @@ public final class QuestsMod {
                 if(args[0].equals("emergency")) { service.emergency(p); QuestService.say(sender,"Emergency items received"); return; }
                 if(args[0].equals("team")) { team(sender,p,args); return; }
                 if(args[0].equals("bind") || args[0].equals("unbind")) {
-                    net.minecraft.util.MovingObjectPosition hit=p.rayTrace(6,1);
+                    net.minecraft.util.MovingObjectPosition hit=QuestServerRay.trace(p,6,1);
                     if(hit==null || hit.typeOfHit!=net.minecraft.util.MovingObjectPosition.MovingObjectType.BLOCK) throw new IllegalArgumentException("Look at a quest device");
                     net.minecraft.tileentity.TileEntity tile=p.worldObj.getTileEntity(hit.blockX,hit.blockY,hit.blockZ);
                     if(!(tile instanceof QuestDevice)) throw new IllegalArgumentException("Look at a quest device");
