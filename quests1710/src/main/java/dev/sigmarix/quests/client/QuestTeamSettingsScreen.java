@@ -3,7 +3,7 @@ import dev.sigmarix.quests.*;import java.util.*;import net.minecraft.client.gui.
 /** Team settings retain the same groups, ordering and field types as FTBLib 1.12. */
 final class QuestTeamSettingsScreen extends QuestConfigScreen {
     private final QuestNetwork.TeamSettings draft;
-    QuestTeamSettingsScreen(GuiScreen parent){super(parent);draft=QuestService.JSON.fromJson(QuestService.JSON.toJson(ClientProxy.snapshot.teamSettings),QuestNetwork.TeamSettings.class);}
+    QuestTeamSettingsScreen(GuiScreen parent){super(parent);draft=QuestCopies.copy(ClientProxy.snapshot.teamSettings);}
     @Override protected String title(){return QuestText.tr("Settings")+" \u00a7r\u00a78#"+ClientProxy.snapshot.team;}
     private String tr(String key){return QuestTeamScreen.tr("team_config.ftblib."+key);}
     @Override protected List<Entry> entries(){

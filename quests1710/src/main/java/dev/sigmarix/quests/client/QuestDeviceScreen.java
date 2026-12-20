@@ -15,7 +15,7 @@ public final class QuestDeviceScreen extends GuiContainer {
     @Override public void initGui() {
         int mode=container.tile.getBlockType() instanceof QuestBlocks.DeviceBlock?((QuestBlocks.DeviceBlock)container.tile.getBlockType()).mode:0; xSize=mode==0 || mode==1 || mode==4 || mode==5 || mode==9?390:280;
         ySize=mode==3 || mode==6?228:192;
-        super.initGui(); Keyboard.enableRepeatEvents(true); ClientProxy.send(new QuestNetwork.Action());
+        super.initGui(); Keyboard.enableRepeatEvents(true);
         if(mode==4 || mode==5) {
             detectorFields=new GuiTextField[4]; String[] values={Double.toString(container.tile.detectorRadius),Double.toString(container.tile.detectorOffsetY),Double.toString(container.tile.detectorHeight),Integer.toString(container.tile.detectorPower)};
             for(int i=0;i<4;i++) { detectorFields[i]=new GuiTextField(fontRendererObj,guiLeft+282,guiTop+24+i*30,96,16); detectorFields[i].setMaxStringLength(20); detectorFields[i].setText(values[i]); }

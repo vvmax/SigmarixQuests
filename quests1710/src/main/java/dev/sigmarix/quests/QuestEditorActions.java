@@ -2,7 +2,7 @@ package dev.sigmarix.quests;
 import java.util.*;
 /** Private, validated editor transactions: failed dependency edits never change the live book. */
 public final class QuestEditorActions {
-    private static QuestCore.Book copy(QuestCore.Book book){return QuestService.JSON.fromJson(QuestService.JSON.toJson(book),QuestCore.Book.class);}
+    private static QuestCore.Book copy(QuestCore.Book book){return QuestCopies.copy(book);}
     public static QuestCore.Book move(QuestCore.Book book,Set<String> selected,String chapter,double dx,double dy){
         if(!Double.isFinite(dx) || !Double.isFinite(dy))throw new IllegalArgumentException("Invalid movement");QuestCore.Book draft=copy(book);
         for(QuestCore.Quest quest:draft.quests)if(selected.contains(quest.id) && quest.chapter.equals(chapter)){quest.x+=dx;quest.y+=dy;}

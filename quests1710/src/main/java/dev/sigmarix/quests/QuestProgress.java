@@ -15,7 +15,77 @@ public final class QuestProgress extends WorldSavedData {
     private final Map<String,Set<String>> completedCache=new LinkedHashMap<String,Set<String>>(16,0.75F,true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String,Set<String>> entry) { return size()>256; }
     };
-    @Override public void markDirty() { completedCache.clear(); super.markDirty(); }
+    // A bounded mutation journal supports independent readers, including offline team members.
+    private final ArrayDeque<Change> journal=new ArrayDeque<Change>();
+    private final Map<String,Set<String>> legacyStarts=new LinkedHashMap<String,Set<String>>(16,.75F,true){
+        @Override protected boolean removeEldestEntry(Map.Entry<String,Set<String>> e){return size()>32;}
+    };
+    private final Map<String,Set<UUID>> memberCache=new LinkedHashMap<String,Set<UUID>>(16,.75F,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String,Set<UUID>> entry) {return size()>128;}
+    };
+    static final class Change {
+        final long version; final String group,quest;
+        Change(long version,String group,String quest) {this.version=version;this.group=group;this.quest=quest;}
+    }
+    private long version,invalidated,rankVersion;
+    long version(){return version;}
+    long topology(){return invalidated;}
+    long rankVersion(){return rankVersion;}
+    private final Set<String> dirtyGroups=new HashSet<String>();
+    private final Set<String> dirtyPersonal=new HashSet<String>();
+    private boolean fullDirty=true;
+    private void changed(UUID id,String quest,boolean completion) {
+        String group=group(id);
+        if(completion){completedCache.remove(activeProfile+":"+group);legacyStarts.remove(group);rankVersion=version+1;}
+        if(!fullDirty) dirtyGroups.add(group);
+        journal.addLast(new Change(++version,group,quest));
+        if(journal.size()>4096) invalidated=journal.removeFirst().version;
+        super.markDirty();
+    }
+    boolean groupChanged(String group,long base) {
+        if(base<invalidated || base>version)return true;
+        for(Iterator<Change> it=journal.descendingIterator();it.hasNext();) {
+            Change change=it.next();if(change.version<=base)break;
+            if(change.group.equals(group))return true;
+        }
+        return false;
+    }
+    // null means the baseline predates the journal or a structural change.
+    Set<String> changedSince(String group,long base) {
+        if(base<invalidated || base>version) return null;
+        Set<String> result=new LinkedHashSet<String>();
+        for(Iterator<Change> it=journal.descendingIterator();it.hasNext();) {
+            Change change=it.next(); if(change.version<=base) break;
+            if(change.group.equals(group)) result.add(change.quest);
+        }
+        return result;
+    }
+    private void invalidate() {
+        completedCache.clear();legacyStarts.clear(); memberCache.clear(); journal.clear();
+        invalidated=rankVersion=++version;
+        fullDirty=true; dirtyGroups.clear(); dirtyPersonal.clear();
+    }
+    @Override public void markDirty() { invalidate(); super.markDirty(); }
+
+    boolean managed;
+    @Override public boolean isDirty(){return !managed && super.isDirty();}
+    boolean unsaved(){return super.isDirty();}
+    void saved(){fullDirty=false;dirtyGroups.clear();dirtyPersonal.clear();setDirty(false);}
+    NBTTagCompound detach(boolean force) {
+        NBTTagCompound result=new NBTTagCompound();
+        if(force || fullDirty) {
+            writeToNBT(result);
+            return (NBTTagCompound)result.copy();
+        }
+        if(!unsaved())return result;
+        result.setString("profile",activeProfile);
+        NBTTagCompound groups=new NBTTagCompound(),personal=new NBTTagCompound();
+        for(String key:dirtyGroups)groups.setTag(key,players.getCompoundTag(key).copy());
+        for(String key:dirtyPersonal)personal.setTag(key,personalRewards.getCompoundTag(key).copy());
+        result.setTag("players",groups);result.setTag("personalRewards",personal);
+        return result;
+    }
+
     public boolean isCompleted(UUID id,String quest) {
         String key=activeProfile+":"+group(id); Set<String> completed=completedCache.get(key);
         if(completed==null) { completed=completed(id); completedCache.put(key,completed); }
@@ -24,7 +94,7 @@ public final class QuestProgress extends WorldSavedData {
     public QuestProgress() { super("sigmarixquests"); }
     public QuestProgress(String name) { super(name); }
     @Override public void readFromNBT(NBTTagCompound tag) {
-        completedCache.clear();
+        invalidate();
         directory=tag.getCompoundTag("directory"); attributes=tag.getCompoundTag("attributes"); teams=tag.getCompoundTag("teams"); membership=tag.getCompoundTag("membership"); profiles=tag.getCompoundTag("profiles");
         if(!profiles.hasKey("default")) { NBTTagCompound legacy=new NBTTagCompound(); legacy.setTag("players",tag.getCompoundTag("players")); legacy.setTag("personalRewards",tag.getCompoundTag("personalRewards")); profiles.setTag("default",legacy); }
         String selected=tag.getString("profile"); activeProfile=QuestCore.validId(selected)?selected:"default"; selectProfile(activeProfile);
@@ -99,7 +169,9 @@ public final class QuestProgress extends WorldSavedData {
         NBTTagList list = p.getTagList("completed", 8);
         list.appendTag(new NBTTagString(quest));
         p.setTag("completed", list);
-        start(id,quest); markDirty(); QuestEvents.fire("quest_completed",id,quest,"");
+        completedCache.get(activeProfile+":"+group(id)).add(quest);
+        rankVersion=version+1;
+        changed(id,quest,false);start(id,quest);QuestEvents.fire("quest_completed",id,quest,"");
     }
     public boolean claimed(UUID id, String quest) {
         NBTTagCompound p=player(id),epochs=p.getCompoundTag("claimEpochs");
@@ -108,14 +180,14 @@ public final class QuestProgress extends WorldSavedData {
     public void claim(UUID id, String quest) {
         NBTTagCompound p = player(id), claims = p.getCompoundTag("claimed");
         claims.setBoolean(quest, true); p.setTag("claimed", claims);
-        NBTTagCompound epochs=p.getCompoundTag("claimEpochs"); epochs.setLong(quest,cycle(id,quest)+1); p.setTag("claimEpochs",epochs); markDirty();
+        NBTTagCompound epochs=p.getCompoundTag("claimEpochs"); epochs.setLong(quest,cycle(id,quest)+1); p.setTag("claimEpochs",epochs); changed(id,quest,false);
     }
     public int kills(UUID id, String quest, int task) { return player(id).getCompoundTag("kills").getInteger(quest + ":" + task); }
     public void kill(UUID id, String quest, int task, int limit) {
         NBTTagCompound p = player(id), kills = p.getCompoundTag("kills");
         String key = quest + ":" + task;
         int old = kills.getInteger(key);
-        if (old < limit) { kills.setInteger(key, old + 1); p.setTag("kills", kills); markDirty(); }
+        if (old < limit) { legacyStarts.remove(group(id));kills.setInteger(key, old + 1); p.setTag("kills", kills); changed(id,quest,false); }
     }
 
     public List<UUID> invitations(UUID id) {
@@ -246,11 +318,12 @@ public final class QuestProgress extends WorldSavedData {
         if (amount < 0 || limit < 0) throw new IllegalArgumentException("Negative progress");
         NBTTagCompound p = player(id), tasks = p.getCompoundTag("tasks");
         String key = quest + ":" + task; long old = Math.max(0, tasks.getLong(key));
-        tasks.setLong(key, old >= limit ? limit : old + Math.min(amount, limit - old)); p.setTag("tasks", tasks); if(amount>0 && limit>0) { start(id,quest); startTask(id,quest,task); } markDirty();
+        if(amount==0 && old<=limit || old==limit) return;
+        tasks.setLong(key, old >= limit ? limit : old + Math.min(amount, limit - old)); p.setTag("tasks", tasks); if(amount>0 && limit>0) { start(id,quest); startTask(id,quest,task); } changed(id,quest,false);
     }
     public long completedAt(UUID id, String quest) { return player(id).getCompoundTag("times").getLong(quest); }
     public void timestamp(UUID id, String quest, long time) {
-        NBTTagCompound p = player(id), times = p.getCompoundTag("times"); times.setLong(quest, time); p.setTag("times", times); markDirty();
+        NBTTagCompound p = player(id), times = p.getCompoundTag("times"); times.setLong(quest, time); p.setTag("times", times); changed(id,quest,false);
     }
     public void reset(UUID id, String quest) {
         NBTTagCompound p = player(id);
@@ -263,16 +336,16 @@ public final class QuestProgress extends WorldSavedData {
             NBTTagCompound values = p.getCompoundTag(tag);
             for (Object key : new HashSet<Object>(values.func_150296_c())) if (key.toString().startsWith(quest + ":")) values.removeTag(key.toString());
         }
-        markDirty();
+        changed(id,quest,true);
     }
     public void resetTask(UUID id,String quest,String task){
         NBTTagCompound p=player(id);NBTTagList previous=p.getTagList("completed",8),next=new NBTTagList();for(int i=0;i<previous.tagCount();i++)if(!quest.equals(previous.getStringTagAt(i)))next.appendTag(new NBTTagString(previous.getStringTagAt(i)));p.setTag("completed",next);
         for(String tag:new String[]{"tasks","kills","taskDone","taskStarted"})p.getCompoundTag(tag).removeTag(quest+":"+task);p.getCompoundTag("times").removeTag(quest);
-        boolean anyStarted=false;for(Object key:p.getCompoundTag("taskStarted").func_150296_c())if(key.toString().startsWith(quest+":")){anyStarted=true;break;}if(!anyStarted)p.getCompoundTag("started").removeTag(quest);markDirty();
+        boolean anyStarted=false;for(Object key:p.getCompoundTag("taskStarted").func_150296_c())if(key.toString().startsWith(quest+":")){anyStarted=true;break;}if(!anyStarted)p.getCompoundTag("started").removeTag(quest);changed(id,quest,true);
     }
     public void resetReward(UUID id,String quest,String reward){
         NBTTagCompound p=player(id);p.getCompoundTag("claimed").removeTag(quest);p.getCompoundTag("claimEpochs").removeTag(quest);p.getCompoundTag("rewardClaims").removeTag(quest+":"+reward);
-        for(UUID member:members(id))personal(member).removeTag(quest+":"+reward);markDirty();
+        for(UUID member:members(id)){ personal(member).removeTag(quest+":"+reward); if(!fullDirty) dirtyPersonal.add(member.toString()); }changed(id,quest,true);
     }
     private void mergePersonal(UUID id) { allProfiles(()->mergePersonalProfile(id)); }
     private void mergePersonalProfile(UUID id) {
@@ -315,27 +388,37 @@ public final class QuestProgress extends WorldSavedData {
     public void start(UUID id,String quest) {
         NBTTagCompound p=player(id),started=p.getCompoundTag("started");
         if(started.getBoolean(quest)) return;
-        started.setBoolean(quest,true); p.setTag("started",started); markDirty(); QuestEvents.fire("quest_started",id,quest,"");
+        started.setBoolean(quest,true); p.setTag("started",started); changed(id,quest,false); QuestEvents.fire("quest_started",id,quest,"");
     }
     public boolean started(UUID id,String quest) {
         NBTTagCompound p=player(id);
         if(isCompleted(id,quest) || p.getCompoundTag("started").getBoolean(quest)) return true;
-        for(String field:new String[]{"tasks","kills"}) {
-            NBTTagCompound values=p.getCompoundTag(field);
-            for(Object raw:values.func_150296_c()) if(raw.toString().startsWith(quest+":") && (field.equals("kills")?values.getInteger(raw.toString()):values.getLong(raw.toString()))>0) return true;
+        if(!p.hasKey("kills") && !p.hasKey("tasks"))return false;
+        String group=group(id);
+        Set<String> existing=legacyStarts.get(group);
+        if(existing==null) {
+            existing=new HashSet<>();
+            for(String field:new String[]{"tasks","kills"}) {
+                NBTTagCompound values=p.getCompoundTag(field);
+                for(Object raw:values.func_150296_c()) {
+                    String key=raw.toString();int split=key.indexOf(':');
+                    if(split>0 && values.getLong(key)>0)existing.add(key.substring(0,split));
+                }
+            }
+            legacyStarts.put(group,existing);
         }
-        return false;
+        return existing.contains(quest);
     }
     public boolean taskDone(UUID id,String quest,String task) { return player(id).getCompoundTag("taskDone").getLong(quest+":"+task)>=cycle(id,quest)+1; }
     public void startTask(UUID id,String quest,String task) {
         NBTTagCompound p=player(id),started=p.getCompoundTag("taskStarted"); String key=quest+":"+task;
         if(started.getLong(key)>=cycle(id,quest)+1) return;
-        started.setLong(key,cycle(id,quest)+1); p.setTag("taskStarted",started); markDirty(); QuestEvents.fire("task_started",id,quest,task);
+        started.setLong(key,cycle(id,quest)+1); p.setTag("taskStarted",started); changed(id,quest,false); QuestEvents.fire("task_started",id,quest,task);
     }
     public void markTask(UUID id,String quest,String task) {
         if(taskDone(id,quest,task)) return;
         start(id,quest); startTask(id,quest,task);
-        NBTTagCompound p=player(id),done=p.getCompoundTag("taskDone"); done.setLong(quest+":"+task,cycle(id,quest)+1); p.setTag("taskDone",done); markDirty();
+        NBTTagCompound p=player(id),done=p.getCompoundTag("taskDone"); done.setLong(quest+":"+task,cycle(id,quest)+1); p.setTag("taskDone",done); changed(id,quest,false);
         QuestEvents.fire("task_completed",id,quest,task);
     }
     private NBTTagCompound personal(UUID id) {
@@ -350,12 +433,15 @@ public final class QuestProgress extends WorldSavedData {
     public void claimReward(UUID id,String quest,String reward,boolean individual) {
         NBTTagCompound ledger=individual?personal(id):player(id).getCompoundTag("rewardClaims");
         ledger.setLong(quest+":"+reward,cycle(id,quest)+1);
-        if(!individual) player(id).setTag("rewardClaims",ledger); markDirty();
+        if(!individual) player(id).setTag("rewardClaims",ledger); else if(!fullDirty) dirtyPersonal.add(id.toString()); changed(id,quest,false);
     }
     public Set<UUID> members(UUID id) {
-        Set<UUID> result=new HashSet<UUID>(); String team=team(id);
-        if(team.isEmpty()) { result.add(id); return result; }
+        String team=team(id);
+        if(team.isEmpty()) return Collections.singleton(id);
+        Set<UUID> result=memberCache.get(team);
+        if(result!=null)return result;
+        result=new HashSet<UUID>();
         for(Object raw:membership.func_150296_c()) if(team.equals(membership.getString(raw.toString()))) result.add(UUID.fromString(raw.toString()));
-        return result;
+        result=Collections.unmodifiableSet(result);memberCache.put(team,result);return result;
     }
 }

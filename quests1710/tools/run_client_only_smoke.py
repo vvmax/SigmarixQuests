@@ -24,15 +24,24 @@ if sys.argv[1:] == ['--singleplayer']:
     finally:
         fixture.write_bytes(previous)
     raise SystemExit(0)
+long_test = sys.argv[1:] == ['--benchmark']
+reopen = sys.argv[1:] == ['--restart']
+if not reopen:
+    (root / 'phases.txt').unlink(missing_ok=True)
 for name in ('port.txt', 'PASS.txt', 'open-device', 'open-storage'):
     (root / name).unlink(missing_ok=True)
 processes = []
 try:
     for role in ('host', 'client'):
         spec = json.loads((root / f'{role}-command.json').read_text())
-        with (root / f'{role}.log').open('w') as log:
+        if long_test:
+            spec['command'][1:1] = ['-Dsq.longTest=true', '-Dsigmarixquests.profile=true', '-Dsigmarixquests.traceTicks=true']
+        if reopen:
+            spec['command'].insert(1, '-Dsq.reopen=' + (root / 'world.txt').read_text())
+        name = f'{role}-restart.log' if reopen else f'{role}.log'
+        with (root / name).open('w') as log:
             processes.append((role, subprocess.Popen(spec['command'], cwd=spec['cwd'], stdout=log, stderr=subprocess.STDOUT)))
-    deadline = time.monotonic() + 180
+    deadline = time.monotonic() + (600 if long_test else 180)
     while any(p.poll() is None for _, p in processes) and time.monotonic() < deadline:
         if any(p.poll() not in (None, 0) for _, p in processes):
             break

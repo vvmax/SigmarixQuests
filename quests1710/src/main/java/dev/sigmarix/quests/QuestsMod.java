@@ -30,14 +30,25 @@ public final class QuestsMod {
     private int ticks;
     private static final QuestMessageQueue<Pending> QUEUE=new QuestMessageQueue<Pending>(128,2L*QuestNetwork.MAX_BYTES,p->p.json.length());
     private static final Map<UUID,Long> LAST_REQUEST=new HashMap<UUID,Long>(),LAST_VIEW=new HashMap<UUID,Long>(),LAST_SCREEN=new HashMap<UUID,Long>();
-    private static final Set<UUID> PENDING_VIEWS=new HashSet<UUID>();
-    private static final QuestSnapshotSync.Server SNAPSHOTS=new QuestSnapshotSync.Server();
-    private static final Map<UUID,String> LAST_MESSAGE=new HashMap<UUID,String>();
+    private static final Set<UUID> PENDING_VIEWS=new LinkedHashSet<UUID>();
+    private static final QuestViews SNAPSHOTS=new QuestViews();
+    private static final Map<UUID,Long> REQUEST_IDS=new HashMap<>();
+    private static final Map<UUID,Integer> WATCHING=new HashMap<>();
+    private static final Map<UUID,Integer> LAST_FULL=new HashMap<>();
+    private static final Map<UUID,String> REPLIES=new LinkedHashMap<>();
     private static final class Pending {
-        final UUID player; final String json;
+        final UUID player; final String json; final long queued=System.nanoTime();
         Pending(EntityPlayerMP player,String json) { this.player=player.getUniqueID(); this.json=json; }
     }
-    public static void enqueue(EntityPlayerMP player,String json) { QUEUE.offer(new Pending(player,json)); }
+    public static void enqueue(EntityPlayerMP player,String json) {
+        Pending pending=new Pending(player,json);
+        QUEUE.offer(pending,p->p.player.equals(pending.player),12);
+    }
+    private static void clearNetwork() {
+        QUEUE.clear();pickup.clear();due.clear(); SNAPSHOTS.clear(); LAST_REQUEST.clear(); LAST_VIEW.clear(); LAST_SCREEN.clear();
+        PENDING_VIEWS.clear(); REQUEST_IDS.clear(); WATCHING.clear(); LAST_FULL.clear(); REPLIES.clear();
+        QuestNetwork.RequestChunkHandler.clear();
+    }
     @Mod.EventHandler public void preInit(FMLPreInitializationEvent event) throws IOException {
         config=new File(event.getModConfigurationDirectory(),"sigmarixquests/quests.json");
         Files.createDirectories(config.toPath().getParent());
@@ -61,13 +72,30 @@ public final class QuestsMod {
             break;
         }
     };
+    private QuestProgressWriter writer;
+    private final QuestBookEdits edits=new QuestBookEdits();
+    @SubscribeEvent public void worldSave(net.minecraftforge.event.world.WorldEvent.Save event) {
+        if(writer!=null && !event.world.isRemote && event.world.provider.dimensionId==0)writer.requestCheckpoint();
+    }
     @Mod.EventHandler public void starting(FMLServerStartingEvent event) throws IOException {
-        QUEUE.clear(); SNAPSHOTS.clear(); LAST_REQUEST.clear(); LAST_VIEW.clear(); LAST_SCREEN.clear(); PENDING_VIEWS.clear(); LAST_MESSAGE.clear(); ticks=0;
+        clearNetwork();pickup.clear(); ticks=0;
         QuestEvents.off("task_completed",taskToast); QuestEvents.on("task_completed",taskToast);
         QuestScripts.load(new File(config.getParentFile(),"scripts"));
-        service=new QuestService(config); service.loadActiveProfile(); event.registerServerCommand(new QuestCommand());
+        service=new QuestService(config);
+        File progressFile=MinecraftServer.getServer().worldServerForDimension(0).getSaveHandler().getMapFileFromName("sigmarixquests");
+        if(progressFile!=null)writer=new QuestProgressWriter(service.progress(),progressFile.toPath());
+        service.loadActiveProfile();
+        SNAPSHOTS.prepare(service);SNAPSHOTS.start();
+        event.registerServerCommand(new QuestCommand());
     }
-    @Mod.EventHandler public void stopped(FMLServerStoppedEvent event) { QuestEvents.off("task_completed",taskToast); service=null; QuestScripts.clear(); QUEUE.clear(); SNAPSHOTS.clear(); LAST_REQUEST.clear(); LAST_VIEW.clear(); LAST_SCREEN.clear(); PENDING_VIEWS.clear(); LAST_MESSAGE.clear(); }
+    @Mod.EventHandler public void stopping(FMLServerStoppingEvent event) {
+        edits.close(service,SNAPSHOTS);
+        if(writer!=null){writer.close();writer=null;}
+    }
+    @Mod.EventHandler public void stopped(FMLServerStoppedEvent event) {
+        try {edits.close(service,SNAPSHOTS);if(writer!=null)writer.close();}
+        finally {writer=null;QuestEvents.off("task_completed",taskToast); service=null; QuestScripts.clear(); clearNetwork();}
+    }
     @SubscribeEvent(priority=cpw.mods.fml.common.eventhandler.EventPriority.LOWEST) public void onDeath(LivingDeathEvent event) {
         if(service!=null && !event.entity.worldObj.isRemote && event.source.getEntity() instanceof EntityPlayerMP)
             service.credit((EntityPlayerMP)event.source.getEntity(),"kill",EntityList.getEntityString(event.entityLiving),1);
@@ -77,6 +105,11 @@ public final class QuestsMod {
         String table=QuestLoot.choose(service.book,event.entityLiving,event.entityLiving.getRNG());
         if(table!=null) event.drops.add(new net.minecraft.entity.item.EntityItem(event.entityLiving.worldObj,event.entityLiving.posX,event.entityLiving.posY,event.entityLiving.posZ,QuestLoot.crate(service.book,table)));
     }
+    @SubscribeEvent public void oreRegistered(net.minecraftforge.oredict.OreDictionary.OreRegisterEvent event) { QuestInventory.oresChanged(); }
+    @SubscribeEvent public void pickedUp(cpw.mods.fml.common.gameevent.PlayerEvent.ItemPickupEvent event) {
+        if(service!=null && event.player instanceof EntityPlayerMP && !service.index().byItem.isEmpty())pickup.add(event.player.getUniqueID());
+    }
+    private static final Set<UUID> pickup=new HashSet<>();
     @SubscribeEvent public void crafted(cpw.mods.fml.common.gameevent.PlayerEvent.ItemCraftedEvent event) {
         if(service!=null && event.player instanceof EntityPlayerMP) service.crafted((EntityPlayerMP)event.player,event.crafting);
     }
@@ -92,41 +125,117 @@ public final class QuestsMod {
                 service.interact(player,event.world,event.x,event.y,event.z);
         }
     }
-    @SubscribeEvent public void login(cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent event) { if(service!=null) { SNAPSHOTS.forget(event.player.getUniqueID()); service.clearObservations(event.player.getUniqueID()); PENDING_VIEWS.add(event.player.getUniqueID()); } }
-    @SubscribeEvent public void logout(cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent event) { UUID id=event.player.getUniqueID(); if(service!=null) service.clearObservations(id); LAST_REQUEST.remove(id); LAST_VIEW.remove(id); LAST_SCREEN.remove(id); PENDING_VIEWS.remove(id); LAST_MESSAGE.remove(id); SNAPSHOTS.forget(id); }
+    @SubscribeEvent public void login(cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent event) {
+        if(service==null || !(event.player instanceof EntityPlayerMP))return;
+        UUID id=event.player.getUniqueID();
+        forget(id);service.progress().remember(id,event.player.getCommandSenderName());PENDING_VIEWS.add(id);
+    }
+    @SubscribeEvent public void logout(cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent event) {
+        if(event.player instanceof EntityPlayerMP) {
+            forget(event.player.getUniqueID());
+            if(writer!=null)writer.tick();
+        }
+    }
+    private static void forget(UUID id) {
+        if(service!=null)service.clearObservations(id);
+        LAST_REQUEST.remove(id);LAST_VIEW.remove(id);LAST_SCREEN.remove(id);PENDING_VIEWS.remove(id);
+        due.remove(id);pickup.remove(id);REQUEST_IDS.remove(id);WATCHING.remove(id);LAST_FULL.remove(id);REPLIES.remove(id);SNAPSHOTS.forget(id);
+        QUEUE.removeIf(p->p.player.equals(id));QuestNetwork.RequestChunkHandler.forget(id);
+    }
     @SubscribeEvent public void serverTick(TickEvent.ServerTickEvent event) {
-        if(event.phase!=TickEvent.Phase.END || service==null) return;
+        if(event.phase!=TickEvent.Phase.END || service==null)return;
+        long started=System.nanoTime();
+        try { poll(started); if(writer!=null && ticks%5==0)writer.tick(); }
+        finally {
+            long elapsed=System.nanoTime()-started;
+            QuestTimings.record("serverTick",elapsed,0);
+            if(QuestTimings.trace)FMLLog.info("[SigmarixQuests] tick=%d time=%d elapsed_ns=%d",ticks,System.currentTimeMillis(),elapsed);
+            if(QuestTimings.enabled && ticks%1200==0)QuestTimings.report();
+        }
+    }
+    private static final Set<UUID> due=new LinkedHashSet<>();
+    private final Map<UUID,EntityPlayerMP> online=new HashMap<>();
+    private void poll(long started) {
         ticks++;
-        for(int i=0;i<16;i++) {
-            Pending pending=QUEUE.poll(); if(pending==null) break;
-            EntityPlayerMP player=null;
-            for(Object entry:MinecraftServer.getServer().getConfigurationManager().playerEntityList)
-                if(((EntityPlayerMP)entry).getUniqueID().equals(pending.player)) { player=(EntityPlayerMP)entry; break; }
-            if(player==null) continue;
-            handle(player,pending.json);
-        }
-        for(Object entry:MinecraftServer.getServer().getConfigurationManager().playerEntityList) {
-            EntityPlayerMP viewer=(EntityPlayerMP)entry; UUID id=viewer.getUniqueID(); Long last=LAST_VIEW.get(id);
-            if(PENDING_VIEWS.contains(id) && (last==null || ticks-last>=2)) { PENDING_VIEWS.remove(id); LAST_VIEW.put(id,(long)ticks); sendSnapshot(viewer,null); }
-            try { service.observe((EntityPlayerMP)entry); } catch(RuntimeException ex) { if(ticks%1200==0) cpw.mods.fml.common.FMLLog.warning("Quest observation failed: %s",ex.toString()); }
-        }
-        for(Object entry:MinecraftServer.getServer().getConfigurationManager().playerEntityList) {
-            EntityPlayerMP p=(EntityPlayerMP)entry;
-            if(Math.floorMod(ticks+p.getEntityId(),20)!=0) continue;
-            boolean report=Math.floorMod(ticks+p.getEntityId(),1200)==0;
-            try { service.detect(p); } catch(RuntimeException ex) { if(report) cpw.mods.fml.common.FMLLog.warning("Quest detection failed: %s",ex.toString()); }
-            for(QuestCore.Quest q:service.periodicQuests()) {
-                if(service.progress().isCompleted(p.getUniqueID(),q.id)) { try { service.autoClaim(p,q); } catch(RuntimeException ex) { if(report) cpw.mods.fml.common.FMLLog.warning("Quest auto-reward failed: %s",ex.toString()); } }
-                if(q.autoComplete && service.active(p,q)) {
-                try { if(service.finish(p,q)) { QuestService.say(p,"Quest complete: "+q.title); } }
-                catch(RuntimeException ex) { if(report) cpw.mods.fml.common.FMLLog.warning("Quest auto-completion failed for %s: %s",q.id,ex.toString()); }
+        if(ticks%200==0)QuestNetwork.RequestChunkHandler.expire();
+        List players=MinecraftServer.getServer().getConfigurationManager().playerEntityList;
+        try {
+            for(Object entry:players) {EntityPlayerMP player=(EntityPlayerMP)entry;online.put(player.getUniqueID(),player);}
+            edits.poll(service,SNAPSHOTS,online,REPLIES);
+            SNAPSHOTS.deliver(service,online,PENDING_VIEWS,REPLIES);
+            // Cooperative budget: never interrupt a transaction after it has started.
+            for(int i=0;i<8 && (i==0 || System.nanoTime()-started<3000000L);i++) {
+                Pending pending=QUEUE.poll();if(pending==null)break;
+                EntityPlayerMP player=online.get(pending.player);if(player==null)continue;
+                long age=System.nanoTime()-pending.queued;
+                QuestTimings.record("queue",age,0);
+                if(age>30000000000L) {
+                    QuestService.say(player,"Error: Quest request expired"); PENDING_VIEWS.add(pending.player);continue;
+                }
+                handle(player,pending.json,age);
             }
-                if(q.autoRepeat) { try { service.repeatAutomated(p.getUniqueID(),q,p.worldObj.getTotalWorldTime()); } catch(RuntimeException ex) { if(report) cpw.mods.fml.common.FMLLog.warning("Quest repeat failed for %s: %s",q.id,ex.toString()); } }
+            for(Object entry:players) {
+                EntityPlayerMP p=(EntityPlayerMP)entry;UUID id=p.getUniqueID();
+                long timer=QuestTimings.begin();
+                try {service.observe(p);}
+                catch(RuntimeException ex){if(ticks%1200==0)FMLLog.warning("Quest observation failed: %s",ex.toString());}
+                finally {QuestTimings.end("observe",timer);}
+                if(pickup.remove(id) || Math.floorMod(ticks+p.getEntityId(),20)==0)due.add(id);
+                Integer expiry=WATCHING.get(id);
+                if(expiry!=null) {
+                    if(ticks-expiry>=0)WATCHING.remove(id);
+                    else if(Math.floorMod(ticks+p.getEntityId(),4)==0 && SNAPSHOTS.changed(service,p))PENDING_VIEWS.add(id);
+                }
             }
+            for(int i=0;i<8 && !due.isEmpty() && (i==0 || System.nanoTime()-started<3000000L);i++) {
+                UUID id=due.iterator().next();due.remove(id);
+                EntityPlayerMP player=online.get(id);
+                if(player!=null)periodic(player);
+            }
+            // One expensive view per tick at most. Action receipts take priority.
+            UUID next=ready(REPLIES.keySet());
+            if(next==null && !PENDING_VIEWS.isEmpty() && (ticks%4==0 || System.nanoTime()-started<3000000L))next=ready(PENDING_VIEWS);
+            if(next!=null) {
+                Long last=LAST_VIEW.get(next);
+                if(last==null || ticks-last>=2) {
+                    PENDING_VIEWS.remove(next);
+                    String message=REPLIES.remove(next);EntityPlayerMP viewer=online.get(next);
+                    if(viewer!=null) {LAST_VIEW.put(next,(long)ticks);sendSnapshot(viewer,message);}
+                }
+            }
+        } finally {online.clear();}
+    }
+    private UUID ready(Set<UUID> candidates) {
+        for(UUID id:candidates)if(SNAPSHOTS.ready(id))return id;
+        return null;
+    }
+    private void periodic(EntityPlayerMP p) {
+        boolean report=Math.floorMod(ticks+p.getEntityId(),1200)==0;
+        long timer=QuestTimings.begin();
+        try {service.detect(p);}
+        catch(RuntimeException ex){if(report)FMLLog.warning("Quest detection failed: %s",ex.toString());}
+        finally {QuestTimings.end("detect",timer);}
+        UUID id=p.getUniqueID();
+        QuestProgress data=service.progress();
+        if(service.index().periodic.isEmpty())return;
+        for(QuestCore.Quest q:service.teamView(id).periodic()) {
+            try {
+                boolean done=data.isCompleted(id,q.id);
+                if(done && service.index().autoRewards.contains(q)) {
+                    service.autoClaim(p,q);
+                }
+                if(!done && q.autoComplete) {
+                    if(service.finish(p,q))QuestService.say(p,"Quest complete: "+q.title);
+                }
+                if(q.autoRepeat && data.isCompleted(id,q.id)) {
+                    service.repeatAutomated(id,q,p.worldObj.getTotalWorldTime());
+                }
+            } catch(RuntimeException ex){if(report)FMLLog.warning("Quest automation failed for %s: %s",q.id,ex.toString());}
         }
     }
     private static boolean editor(EntityPlayerMP player) { return player.canCommandSenderUseCommand(2,"quests.edit"); }
-    private void handle(EntityPlayerMP player,String json) {
+    private void handle(EntityPlayerMP player,String json,long queueTime) {
+        long actionStart=QuestTimings.begin();
         String message=""; boolean counted=false; String actionName="";
         try {
             QuestNetwork.Action action=QuestService.JSON.fromJson(json,QuestNetwork.Action.class);
@@ -140,7 +249,25 @@ public final class QuestsMod {
                 QuestNetwork.Snapshot response=new QuestNetwork.Snapshot(); response.screen=QuestWorldMap.create(service,player.getUniqueID(),(QuestDevice)raw);
                 QuestNetwork.sendResponse(QuestService.JSON.toJson(response),player); return;
             }
-            if(action.action.equals("view") || action.action.equals("refresh")) { if(action.action.equals("refresh")) { LAST_MESSAGE.remove(player.getUniqueID()); SNAPSHOTS.forget(player.getUniqueID()); } PENDING_VIEWS.add(player.getUniqueID()); return; }
+            UUID viewer=player.getUniqueID();
+            if(action.action.equals("close")) { WATCHING.remove(viewer); PENDING_VIEWS.remove(viewer); return; }
+            if(action.action.equals("view") || action.action.equals("open") || action.action.equals("refresh")) {
+                if(action.watch) WATCHING.put(viewer,ticks+600);
+                if(SNAPSHOTS.busy(viewer) && !action.action.equals("refresh"))return;
+                boolean current=SNAPSHOTS.valid(viewer,action.session) && SNAPSHOTS.current(viewer,action.sequence);
+                if(!current || action.action.equals("refresh")) {
+                    Integer last=LAST_FULL.get(viewer);
+                    if(last!=null && ticks-last<10 && !action.action.equals("open"))return;
+                    LAST_FULL.put(viewer,ticks);SNAPSHOTS.refresh(viewer);
+                }
+                if(action.action.equals("open"))REPLIES.putIfAbsent(viewer,"");
+                PENDING_VIEWS.add(viewer);return;
+            }
+            if(!SNAPSHOTS.valid(viewer,action.session) || action.request<=0) {
+                SNAPSHOTS.refresh(viewer);PENDING_VIEWS.add(viewer);return;
+            }
+            if(action.request<=REQUEST_IDS.getOrDefault(viewer,0L))return;
+            REQUEST_IDS.put(viewer,action.request);
             Long last=LAST_REQUEST.get(player.getUniqueID());
             if(last!=null && ticks-last<2) {
                 QuestNetwork.Snapshot error=new QuestNetwork.Snapshot(); error.message="Error: Please wait before another action"; error.revision=service.revision;
@@ -252,8 +379,8 @@ public final class QuestsMod {
                 case "save":
                     if(!editor(player)) throw new IllegalArgumentException("Operator permission required");
                     if((action.book==null)==(action.bookDelta==null))throw new IllegalArgumentException("Provide a book or a book delta");
-                    service.save(action.book!=null?action.book:QuestJsonDelta.applyBook(service.book,action.bookDelta),action.revision);
-                    message="Book saved (backup written)"; break;
+                    edits.begin(service,SNAPSHOTS,viewer,action);
+                    return;
                 default: throw new IllegalArgumentException("Unknown action");
             }
         } catch(Exception ex) {
@@ -261,51 +388,25 @@ public final class QuestsMod {
             if("icon_edit".equals(actionName) || "storage_page".equals(actionName)) QuestService.say(player,message);
             if(!counted) { QuestNetwork.Snapshot error=new QuestNetwork.Snapshot(); error.message=message; error.revision=service.revision; QuestNetwork.sendResponse(QuestService.JSON.toJson(error),player); return; }
         }
-        PENDING_VIEWS.remove(player.getUniqueID()); LAST_VIEW.put(player.getUniqueID(),(long)ticks); sendSnapshot(player,message);
-    }
-    public static void sendSnapshot(EntityPlayerMP player,String message) {
-        if(message==null) message=LAST_MESSAGE.getOrDefault(player.getUniqueID(),""); else LAST_MESSAGE.put(player.getUniqueID(),message);
-        QuestNetwork.Snapshot snapshot=new QuestNetwork.Snapshot(); snapshot.profile=service.progress().profile(); snapshot.revision=service.revision; snapshot.canEdit=editor(player); snapshot.message=message;
-        QuestProgress data=service.progress(); UUID id=player.getUniqueID(); Set<String> done=data.completed(id);
-        snapshot.emergencyWait=service.emergencyWait(player); snapshot.team=data.teamName(id); snapshot.teamLeader=data.leader(id); snapshot.teamColor=data.teamColor(id);
-        for(Object raw:net.minecraft.server.MinecraftServer.getServer().getConfigurationManager().playerEntityList){EntityPlayerMP online=(EntityPlayerMP)raw;data.remember(online.getUniqueID(),online.getCommandSenderName());}
-        snapshot.autoPin=data.autoPin(id);snapshot.teamId=data.team(id);snapshot.teamModerator=data.moderator(id);snapshot.teamSettings=data.teamSettings(id);snapshot.teams=data.publicTeams(id);snapshot.teamPlayers=data.teamPlayers(id);
-        for(QuestNetwork.TeamPlayer entry:snapshot.teamPlayers)for(Object raw:net.minecraft.server.MinecraftServer.getServer().getConfigurationManager().playerEntityList)if(((EntityPlayerMP)raw).getUniqueID().toString().equals(entry.id))entry.online=true;
-        for(UUID member:data.members(id)) snapshot.teamMembers.add(playerName(member));
-        for(UUID leader:data.invitations(id)) snapshot.teamInvites.add(playerName(leader));
-        snapshot.leaderboard=data.leaderboard(service.quests.keySet());
-        for(QuestNetwork.Rank rank:snapshot.leaderboard) try { rank.name=playerName(UUID.fromString(rank.name)); } catch(IllegalArgumentException teamName) {}
-        for(QuestCore.Chapter chapter:service.book.chapters) {snapshot.chapterStates.put(chapter.id,service.chapterState(id,chapter.id));snapshot.chapterPercentages.put(chapter.id,service.objectPercent(id,"chapter:"+chapter.id));}
-        snapshot.book=QuestService.JSON.fromJson(QuestService.JSON.toJson(service.book),QuestCore.Book.class);
-        if(!snapshot.canEdit) {
-            Iterator<QuestCore.Quest> it=snapshot.book.quests.iterator();
-            while(it.hasNext()) { QuestCore.Quest q=it.next(); if(q.hidden && !done.contains(q.id) && !service.unlocked(id,q) || !QuestPresentation.visibleChapter(service.book,q.chapter)) it.remove(); }
-            snapshot.book.chapters.removeIf(chapter->!QuestPresentation.visibleChapter(service.book,chapter.id));
-            for(QuestCore.Chapter chapter:snapshot.book.chapters) chapter.images.removeIf(image->image.dev);
-            snapshot.chapterStates.keySet().retainAll(snapshot.book.chapters.stream().map(chapter->chapter.id).collect(java.util.stream.Collectors.toSet()));snapshot.chapterPercentages.keySet().retainAll(snapshot.chapterStates.keySet());
-            // Command and custom implementation details are server-only for non-editors.
-            for(List<QuestCore.Reward> table:snapshot.book.lootTables.values()) redact(table);
-            for(QuestCore.Quest q:snapshot.book.quests) { redact(q.rewards); if(q.hideTextUntilComplete && !done.contains(q.id)) { q.guidePage=""; q.customClick=""; q.description=""; q.pages.clear(); q.richPages.clear(); q.uri=""; } }
-        }
-        Set<String> exposed=new HashSet<String>(); for(QuestCore.Quest q:snapshot.book.quests) exposed.add(q.id);
-        for(String pin:data.pins(id)) if(exposed.contains(pin) && service.visible(id,service.quests.get(pin))) { snapshot.pinned.add(pin); snapshot.percentages.put(pin,service.objectPercent(id,pin)); }
-        for(QuestCore.Quest q:snapshot.book.quests) {
-            snapshot.percentages.put(q.id,service.objectPercent(id,q.id));
-            snapshot.states.put(q.id,done.contains(q.id) ? service.claimed(id,q) ? "claimed" : "complete" : service.unlocked(id,q) ? "available" : "locked");
-            for(int i=0;i<q.rewards.size();i++) { QuestCore.Reward r=q.rewards.get(i); snapshot.rewardStates.put(q.id+":"+r.id,data.rewardClaimed(id,q.id,r.id,service.individual(q,r))); }
-            for(QuestCore.Task task:q.tasks) {
-                snapshot.counters.put(q.id+":"+task.id,service.counter(player,q,task));
-                snapshot.taskStates.put(q.id+":"+task.id,service.dependencies(id).satisfied("task:"+q.id+"/"+task.id,false));
+        finally {
+            if(QuestTimings.enabled) {
+                long ns=System.nanoTime()-actionStart;
+                QuestTimings.record("action",ns,json.length());
+                FMLLog.info("[SigmarixQuests] tick=%d action=%s queue_ms=%.4f ms=%.4f",ticks,actionName!=null && actionName.matches("[a-z_]{1,32}")?actionName:"invalid",queueTime/1e6,ns/1e6);
             }
         }
-        QuestNetwork.sendResponse(SNAPSHOTS.next(id,snapshot),player);
+        REPLIES.put(player.getUniqueID(),message);
     }
-    private static String playerName(UUID id) {
-        com.mojang.authlib.GameProfile profile=MinecraftServer.getServer().func_152358_ax().func_152652_a(id);
-        return profile==null || profile.getName()==null?id.toString():profile.getName();
-    }
-    private static void redact(List<QuestCore.Reward> rewards) {
-        for(QuestCore.Reward r:rewards) { if(r.type.equals("command") || r.type.equals("custom")) r.target="Server reward"; redact(r.options); }
+    public static void sendSnapshot(EntityPlayerMP player,String message) {
+        long start=QuestTimings.begin();
+        try {
+            String wire=SNAPSHOTS.render(service,player,message);
+            if(wire!=null)QuestNetwork.sendResponse(wire,player);
+        } catch(RuntimeException ex) {
+            SNAPSHOTS.refresh(player.getUniqueID());
+            FMLLog.warning("Snapshot failed for %s: %s",player.getUniqueID(),ex.toString());
+            QuestService.say(player,"Error: Quest snapshot failed");
+        } finally {QuestTimings.end("snapshot",start);}
     }
     public static final class QuestBookItem extends Item {
         public QuestBookItem() { setUnlocalizedName("sigmarixquests.book"); setTextureName("ftbquests:book"); setMaxStackSize(1); setCreativeTab(net.minecraft.creativetab.CreativeTabs.tabMisc); }

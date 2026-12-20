@@ -4,7 +4,8 @@ import net.minecraft.client.gui.*;
 import org.lwjgl.input.Mouse;
 /** All pins remain manageable when the HUD has room for fewer rows. */
 public final class QuestPinScreen extends QuestLibraryScreen {
-    private final GuiScreen parent; private int scroll,ticks;
+    private QuestNetwork.Snapshot seen;
+    private final GuiScreen parent; private int scroll;
     public QuestPinScreen(GuiScreen parent) { this.parent=parent; }
     @Override public void initGui() { rebuild(); }
     private void rebuild() {
@@ -19,7 +20,7 @@ public final class QuestPinScreen extends QuestLibraryScreen {
         if(button.id==0) { mc.displayGuiScreen(parent); return; } if(button.id==1) { mc.displayGuiScreen(new QuestNotificationsScreen(this)); return; }
         int index=button.id-100; if(index>=0 && index<ClientProxy.snapshot.pinned.size()) { QuestNetwork.Action action=new QuestNetwork.Action(); action.action="pin"; action.id=ClientProxy.snapshot.pinned.get(index); ClientProxy.send(action); }
     }
-    @Override public void updateScreen() { if(ClientProxy.snapshot==null) { mc.displayGuiScreen(null); return; } rebuild(); if(++ticks%40==0) ClientProxy.send(new QuestNetwork.Action()); }
+    @Override public void updateScreen() { if(ClientProxy.snapshot==null) { mc.displayGuiScreen(null); return; } if(seen!=ClientProxy.snapshot) { seen=ClientProxy.snapshot; rebuild(); } }
     @Override public void drawScreen(int x,int y,float partial) { QuestClassicUi.background(mc,width,height); drawCenteredString(fontRendererObj,QuestText.tr("Pinned quests"),width/2,14,0xFFFFFF); super.drawScreen(x,y,partial); }
     @Override public void handleMouseInput() { super.handleMouseInput(); int wheel=Mouse.getEventDWheel(); if(wheel!=0) { scroll+=wheel>0?-1:1; rebuild(); } }
     @Override public boolean doesGuiPauseGame() { return false; }

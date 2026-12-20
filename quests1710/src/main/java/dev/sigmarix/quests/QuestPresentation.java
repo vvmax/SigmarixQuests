@@ -6,23 +6,23 @@ import java.util.*;
 /** Portable presentation schema; resource locations are resolved from installed resource packs. */
 public final class QuestPresentation {
     public static final Set<String> SHAPES=Collections.unmodifiableSet(new HashSet<String>(Arrays.asList("square","rsquare","circle","diamond","hexagon","octagon","pentagon","heart","gear")));
-    public static final class MapImage {
+    public static final class MapImage extends QuestCopies.Value {
         public String resource="minecraft:textures/gui/presets/isles.png",uri="",click="";
         public List<String> hover=new ArrayList<String>();
         public double x,y,width=1,height=1,rotation,opacity=1;
         public boolean dev;
     }
-    public static final class GuidePage { public String title=""; public List<GuideElement> elements=new ArrayList<GuideElement>(); }
-    public static final class GuideElement {
+    public static final class GuidePage extends QuestCopies.Value { public String title=""; public List<GuideElement> elements=new ArrayList<GuideElement>(); }
+    public static final class GuideElement extends QuestCopies.Value {
         public String type="text",text="",resource="",item="minecraft:book",nbt="",uri="",color="FFEEEEEE";
         public int width=128,height=64,meta,count=1;
     }
-    public static final class Theme {
+    public static final class Theme extends QuestCopies.Value {
         public String background="EE17202A",panel="EE26313D",text="FFEEEEEE",edge="FF738CA6",selected="FFFFFFFF";
         public String available="FF397CB2",complete="FFB28B29",claimed="FF3A784E",locked="FF50545A";
         public double questSpacing=1,lineWidth=1,pinnedQuestSize=.75;
     }
-    public static final class Style {
+    public static final class Style extends QuestCopies.Value {
         public String selector="*",color="",textColor="",shape="";
     }
     public static boolean shape(String value) { return value!=null && value.length()<=2048 && (SHAPES.contains(value) || image(value)); }

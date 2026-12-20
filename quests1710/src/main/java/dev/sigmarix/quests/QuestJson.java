@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 /** Integer fields must never silently truncate fractions or wrap overflowing quantities. */
 public final class QuestJson {
+    public static final Gson WIRE=new GsonBuilder().create();
     private static BigDecimal integer(JsonReader reader,int digits) throws IOException {
         if(reader.peek()!=JsonToken.NUMBER) throw new JsonParseException("Expected an integer JSON number");
         String text=reader.nextString();

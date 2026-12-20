@@ -8,7 +8,7 @@ public final class QuestCore {
         "check", "item", "kill", "dimension", "biome", "location", "xp", "stat", "achievement", "observation", "interaction", "fluid", "energy", "ic2_energy", "botania_mana", "buildcraft_mj", "emc", "npc_quest", "npc_dialog", "npc_faction", "gamestage", "skill", "custom")));
     public static final Set<String> REWARD_TYPES = Collections.unmodifiableSet(new HashSet<String>(Arrays.asList(
         "item", "xp", "xp_levels", "command", "choice", "random", "loot", "achievement", "toast", "npc_quest", "npc_faction", "npc_mail", "gamestage", "skill", "custom")));
-    public static final class Book {
+    public static final class Book extends QuestCopies.Value {
         public int format = 2;
         public boolean disableGui,hideFromItemBrowser,defaultRewardTeam,defaultConsumeItems,disableToast;
         public String defaultAutoClaim="disabled",icon="",iconNbt="";public int iconMeta;public List<String> tags=new ArrayList<String>();
@@ -155,15 +155,15 @@ public final class QuestCore {
         }
     }
     public static boolean validId(String id) { return id != null && id.matches("[a-zA-Z0-9_.-]{1,64}"); }
-    public static final class LootSettings { public int rolls=1, emptyWeight; public String name="",color="FFFFFF",alias="",itemName="",icon="",iconNbt=""; public int iconMeta; public List<String> tags=new ArrayList<String>(); public boolean glow,hideTooltip,useTitle; public QuestLoot.Weights drops=new QuestLoot.Weights(); }
-    public static final class Chapter {
+    public static final class LootSettings extends QuestCopies.Value { public int rolls=1, emptyWeight; public String name="",color="FFFFFF",alias="",itemName="",icon="",iconNbt=""; public int iconMeta; public List<String> tags=new ArrayList<String>(); public boolean glow,hideTooltip,useTitle; public QuestLoot.Weights drops=new QuestLoot.Weights(); }
+    public static final class Chapter extends QuestCopies.Value {
         public String id,title,description="",image="",parent="",defaultQuestShape="",icon="",iconNbt="";
         public int iconMeta;
         public boolean alwaysInvisible,disableToast;
         public List<String> tags=new ArrayList<String>();
         public List<QuestPresentation.MapImage> images=new ArrayList<QuestPresentation.MapImage>();
     }
-    public static final class Quest {
+    public static final class Quest extends QuestCopies.Value {
         public String id, title, description = "", subtitle="", guidePage="", customClick="", chapter = "", icon = "";
         public String dependencyState="completed", rewardMode="team", shape="", uri="",itemBrowser="inherit";
         public List<QuestPresentation.GuidePage> richPages=new ArrayList<QuestPresentation.GuidePage>();
@@ -179,7 +179,7 @@ public final class QuestCore {
         public List<Task> tasks = new ArrayList<Task>();
         public List<Reward> rewards = new ArrayList<Reward>();
     }
-    public static final class Task {
+    public static final class Task extends QuestCopies.Value {
         public String title="",description="",icon="",iconNbt="";
         public int iconMeta;
         public boolean disableToast,showNumbers;
@@ -198,8 +198,8 @@ public final class QuestCore {
         public boolean sticky = true;
         public double x, y, z, radius = 8;
     }
-    public static final class MailItem { public String item,nbt=""; public int count=1,meta,slot; }
-    public static final class Reward {
+    public static final class MailItem extends QuestCopies.Value { public String item,nbt=""; public int count=1,meta,slot; }
+    public static final class Reward extends QuestCopies.Value {
         public String title="",description="",icon="",iconNbt="";
         public int iconMeta;
         public String id, mode="inherit", auto="inherit";

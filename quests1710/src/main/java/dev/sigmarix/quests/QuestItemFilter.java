@@ -3,7 +3,7 @@ import java.util.*;
 import net.minecraft.item.*;
 import net.minecraftforge.oredict.OreDictionary;
 /** Composable filters use native 1.7 items/ores, without requiring the newer Item Filters mod. */
-public final class QuestItemFilter {
+public final class QuestItemFilter extends QuestCopies.Value {
     public static final Set<String> TYPES=Collections.unmodifiableSet(new HashSet<String>(Arrays.asList("all","any","not","item","ore","mod","nbt","food","block","damage","count","custom")));
     public String type="item",value="minecraft:stone",nbt="",nbtMode="exact";
     public int meta=-1,min,max=Integer.MAX_VALUE;

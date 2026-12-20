@@ -13,6 +13,10 @@ public final class QuestMessageQueue<T> {
     public QuestMessageQueue(int capacity,long maxCharacters,ToIntFunction<T> size) {
         this.capacity=capacity;this.maxCharacters=maxCharacters;this.size=size;
     }
+    public synchronized boolean offer(T value,java.util.function.Predicate<T> sameSender,int limit) {
+        for(T queued:queue)if(sameSender.test(queued) && --limit<=0)return false;
+        return offer(value);
+    }
     public synchronized boolean offer(T value) {
         int count=size.applyAsInt(value);
         if(count<0 || queue.size()>=capacity || count>maxCharacters-characters) return false;
@@ -20,6 +24,10 @@ public final class QuestMessageQueue<T> {
     }
     public synchronized T poll() {
         T value=queue.poll();if(value!=null) characters-=size.applyAsInt(value);return value;
+    }
+    public synchronized void removeIf(java.util.function.Predicate<T> test) {
+        java.util.Iterator<T> it=queue.iterator();
+        while(it.hasNext()) { T value=it.next(); if(test.test(value)) { characters-=size.applyAsInt(value); it.remove(); } }
     }
     public synchronized void clear() { queue.clear();characters=0; }
 }

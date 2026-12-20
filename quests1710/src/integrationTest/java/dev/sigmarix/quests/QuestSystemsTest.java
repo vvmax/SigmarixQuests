@@ -30,6 +30,7 @@ public class QuestSystemsTest {
         player.inventory=new InventoryPlayer(player);
         player.inventoryContainer=mock(Container.class);
         player.worldObj=mock(World.class); java.lang.reflect.Field randomField=World.class.getDeclaredField("rand"); randomField.setAccessible(true); randomField.set(player.worldObj,new Random(1));
+        when(player.worldObj.blockExists(anyInt(),anyInt(),anyInt())).thenReturn(true);
         when(player.worldObj.getTotalWorldTime()).thenReturn(100L);
         data=new QuestProgress(); service=spy(new QuestService(new File("unused.json")));
         doReturn(data).when(service).progress();
@@ -161,6 +162,264 @@ public class QuestSystemsTest {
         QuestCore.Task t=task("observation",tile.getClass().getName(),1,false); t.matchType="block_entity_class"; t.ignoreDamage=true;
         assertTrue(QuestRayMatcher.block(t,player.worldObj,1,2,3));
         verify(tile,never()).writeToNBT(any(NBTTagCompound.class));
+    }
+    @Test public void indexedItemTracksInPlaceDamageAndNbt() {
+        ItemStack stack=new ItemStack(Items.stick,2,1);player.inventory.mainInventory[0]=stack;
+        QuestCore.Task t=task("item","minecraft:stick",3,false);t.sticky=true;t.meta=2;t.ignoreDamage=false;
+        t.nbt="{value:1}";t.nbtMode="subset";
+        stack.setTagCompound(new NBTTagCompound());
+        UUID id=player.getUniqueID();
+        service.detect(player);assertFalse(data.taskDone(id,quest.id,t.id));
+        stack.stackSize=3;stack.setItemDamage(2);
+        service.detect(player);assertFalse(data.taskDone(id,quest.id,t.id));
+        stack.getTagCompound().setInteger("value",1);
+        service.detect(player);assertTrue(data.taskDone(id,quest.id,t.id));
+        assertEquals(3,stack.stackSize);
+    }
+    @Test public void rayClipsUnloadedChunksAndRechecksOcclusion() {
+        World world=player.worldObj;
+        when(world.blockExists(anyInt(),anyInt(),anyInt())).thenAnswer(call->(Integer)call.getArguments()[2]<16);
+        when(world.getBlock(anyInt(),anyInt(),anyInt())).thenReturn(Blocks.air);
+        when(world.getBlock(0,0,3)).thenReturn(Blocks.stone);
+        net.minecraft.util.MovingObjectPosition hit=new net.minecraft.util.MovingObjectPosition(0,0,3,1,net.minecraft.util.Vec3.createVectorHelper(0,0,3));
+        when(world.rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class))).thenAnswer(call->{
+            assertTrue(((net.minecraft.util.Vec3)call.getArguments()[1]).zCoord<16);
+            return hit;
+        });
+        QuestServerRay ray=new QuestServerRay();
+        assertSame(hit,ray.cast(player,64,1));assertSame(hit,ray.cast(player,64,1));
+        verify(world,times(1)).rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class));
+        when(world.getBlock(0,0,1)).thenReturn(Blocks.glass);
+        ray.cast(player,64,1);
+        verify(world,times(2)).rayTraceBlocks(any(net.minecraft.util.Vec3.class),any(net.minecraft.util.Vec3.class));
+        when(world.blockExists(anyInt(),anyInt(),anyInt())).thenReturn(false);
+        assertNull(ray.cast(player,64,1));
+    }
+    @Test public void saveOverlaySurvivesRestartAndCompactsOnStop() throws Exception {
+        java.nio.file.Path dir=java.nio.file.Files.createTempDirectory("sq-save"),file=dir.resolve("sigmarixquests.dat");
+        UUID id=player.getUniqueID(),other=UUID.randomUUID();
+        try {
+            data.add(other,"untouched","t",7,10);
+            try(QuestProgressWriter writer=new QuestProgressWriter(data,file)) { writer.tick(); }
+            byte[] baseline=java.nio.file.Files.readAllBytes(file);
+            try(QuestProgressWriter writer=new QuestProgressWriter(data,file)) {
+                data.add(id,"quest","t",1,10);
+                data.claimReward(id,"quest","reward",true);
+                writer.tick();
+                data.add(id,"quest","t",2,10);
+                for(int n=0;n<200 && !java.nio.file.Files.exists(dir.resolve("sigmarixquests.dat.delta"));n++)Thread.sleep(10);
+                assertTrue(java.nio.file.Files.isRegularFile(dir.resolve("sigmarixquests.dat.delta")));
+                assertArrayEquals(baseline,java.nio.file.Files.readAllBytes(file));
+                java.nio.file.Path recovery=dir.resolve("copy.dat");
+                java.nio.file.Files.copy(file,recovery);
+                java.nio.file.Files.copy(dir.resolve("sigmarixquests.dat.delta"),dir.resolve("copy.dat.delta"));
+                QuestProgress restored=new QuestProgress();
+                try(QuestProgressWriter copy=new QuestProgressWriter(restored,recovery)) {
+                    assertEquals(1,restored.value(id,"quest","t"));
+                    assertTrue(restored.rewardClaimed(id,"quest","reward",true));
+                    assertEquals(7,restored.value(other,"untouched","t"));
+                }
+            }
+            assertFalse(java.nio.file.Files.exists(dir.resolve("sigmarixquests.dat.delta")));
+            assertArrayEquals(baseline,java.nio.file.Files.readAllBytes(dir.resolve("sigmarixquests.dat.bak")));
+            QuestProgress loaded=new QuestProgress();
+            try(QuestProgressWriter writer=new QuestProgressWriter(loaded,file)) {
+                assertEquals(3,loaded.value(id,"quest","t"));
+                assertTrue(loaded.rewardClaimed(id,"quest","reward",true));
+                loaded.resetReward(id,"quest","reward");
+            }
+            try(QuestProgressWriter writer=new QuestProgressWriter(loaded,file)) {
+                assertFalse(loaded.rewardClaimed(id,"quest","reward",true));
+                assertEquals(7,loaded.value(other,"untouched","t"));
+            }
+            java.nio.file.Files.write(file,new byte[]{1,2});
+            try(QuestProgressWriter writer=new QuestProgressWriter(loaded,file)) {
+                assertEquals(3,loaded.value(id,"quest","t"));
+                assertTrue(loaded.rewardClaimed(id,"quest","reward",true));
+            }
+        } finally {for(File f:dir.toFile().listFiles())f.delete();java.nio.file.Files.delete(dir);}
+    }
+    @Test public void failedSaveRetriesFromLatestVersion() throws Exception {
+        java.nio.file.Path dir=java.nio.file.Files.createTempDirectory("sq-retry"),file=dir.resolve("data.dat");
+        UUID id=player.getUniqueID();
+        try {
+            try(QuestProgressWriter writer=new QuestProgressWriter(data,file)) {
+                java.nio.file.Files.delete(dir);
+                data.add(id,"quest","t",1,10);
+                writer.tick();
+                Thread.sleep(100);
+                data.add(id,"quest","t",3,10);
+                java.nio.file.Files.createDirectory(dir);
+            }
+            QuestProgress restored=new QuestProgress();
+            try(QuestProgressWriter writer=new QuestProgressWriter(restored,file)) {
+                assertEquals(4,restored.value(id,"quest","t"));
+            }
+        } finally {for(File f:dir.toFile().listFiles())f.delete();java.nio.file.Files.delete(dir);}
+    }
+    @Test public void viewerRedactionSessionAndTeamUpdates() throws Exception {
+        net.minecraft.server.MinecraftServer server=mock(net.minecraft.server.MinecraftServer.class);
+        net.minecraft.server.management.ServerConfigurationManager manager=mock(net.minecraft.server.management.ServerConfigurationManager.class);
+        java.lang.reflect.Field online=manager.getClass().getField("playerEntityList");online.setAccessible(true);
+        online.set(manager,Collections.singletonList(player));
+        when(server.getConfigurationManager()).thenReturn(manager);
+        when(server.func_152358_ax()).thenReturn(mock(net.minecraft.server.management.PlayerProfileCache.class));
+        java.lang.reflect.Field singleton=net.minecraft.server.MinecraftServer.class.getDeclaredField("mcServer");
+        singleton.setAccessible(true);Object old=singleton.get(null);
+        try {
+            singleton.set(null,server);
+            UUID id=player.getUniqueID(),leader=UUID.randomUUID();
+            QuestCore.Task first=task("energy",null,9,false);
+            QuestCore.Reward r=new QuestCore.Reward();r.type="command";r.target="secret-command";r.id="personal";r.mode="individual";
+            quest.rewards.add(r);quest.hideTextUntilComplete=true;quest.description="secret-text";
+            QuestCore.Quest hidden=new QuestCore.Quest();hidden.id="later";hidden.title="Hidden";hidden.hidden=true;
+            hidden.dependencies.add(quest.id);
+            service.book.quests.add(quest);service.book.quests.add(hidden);
+            service.quests=service.book.validate();
+            data.createTeam(leader,"Party");data.invite(leader,id);data.join(id,leader);
+            assertSame(service.teamView(id),service.teamView(leader));
+            QuestViews views=new QuestViews();QuestSnapshotSync.Client client=new QuestSnapshotSync.Client();
+            String wire=views.render(service,player,null);
+            assertFalse(wire.contains("secret-"));assertFalse(wire.contains("Hidden"));
+            QuestNetwork.Snapshot start=client.receive(QuestService.JSON.fromJson(wire,QuestSnapshotSync.Frame.class));
+            assertTrue(views.valid(id,start.session));assertNull(views.render(service,player,null));
+            data.add(leader,quest.id,first.id,4,9);
+            wire=views.render(service,player,null);
+            QuestNetwork.Snapshot progress=client.receive(QuestService.JSON.fromJson(wire,QuestSnapshotSync.Frame.class));
+            assertSame(start.book,progress.book);assertEquals(4L,(long)progress.counters.get("test:t0"));
+            data.complete(leader,quest.id);data.claimReward(leader,quest.id,r.id,true);
+            wire=views.render(service,player,null);assertFalse(wire.contains("secret-command"));
+            progress=client.receive(QuestService.JSON.fromJson(wire,QuestSnapshotSync.Frame.class));
+            assertEquals("available",progress.states.get("later"));assertEquals("complete",progress.states.get("test"));
+            assertEquals("secret-text",progress.book.quests.get(0).description);
+            when(player.canCommandSenderUseCommand(2,"quests.edit")).thenReturn(true);
+            assertTrue(views.changed(service,player));wire=views.render(service,player,null);assertTrue(wire.contains("secret-command"));
+            client.receive(QuestService.JSON.fromJson(wire,QuestSnapshotSync.Frame.class));
+            when(player.canCommandSenderUseCommand(2,"quests.edit")).thenReturn(false);
+            data.leave(id);assertNotSame(service.teamView(id),service.teamView(leader));
+            progress=client.receive(QuestService.JSON.fromJson(views.render(service,player,null),QuestSnapshotSync.Frame.class));
+            assertFalse(progress.canEdit);assertEquals("Server reward",progress.book.quests.get(0).rewards.get(0).target);
+            views.forget(id);assertFalse(views.valid(id,start.session));
+        } finally {singleton.set(null,old);}
+    }
+    private void tickScenarios(QuestsMod mod,List<EntityPlayerMP> players,long[] bytes,Map<UUID,QuestSnapshotSync.Client> clients,Map<UUID,QuestNetwork.Snapshot> latest) {
+        cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent event=new cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent(cpw.mods.fml.common.gameevent.TickEvent.Phase.END);
+        for(int i=0;i<200;i++)mod.serverTick(event);
+        for(String mode:Arrays.asList("closed","open","tabs","afterClose")) {
+            long[] times=new long[1200];long total=0;bytes[0]=0;
+            for(int i=0;i<times.length;i++) {
+                if(mode.equals("afterClose") && i==0 || (mode.equals("open") || mode.equals("tabs")) && i%240==0) {
+                    for(EntityPlayerMP p:players) {
+                        UUID id=p.getUniqueID();
+                        QuestNetwork.Action a=new QuestNetwork.Action();
+                        a.action=mode.equals("afterClose")?"close":i==0 && mode.equals("open")?"open":"view";
+                        a.watch=!"close".equals(a.action);
+                        a.session=latest.get(id).session;a.sequence=clients.get(id).sequence();
+                        QuestsMod.enqueue(p,QuestJson.WIRE.toJson(a));
+                    }
+                }
+                long start=System.nanoTime();mod.serverTick(event);
+                times[i]=System.nanoTime()-start;total+=times[i];
+            }
+            Arrays.sort(times);
+            if(mode.equals("open"))assertTrue(bytes[0]>0);else assertEquals(0,bytes[0]);
+            System.out.println("TICK_BENCH players="+players.size()+" mode="+mode+" n=1200 mean_ms="+total/1.2e9+" median_ms="+times[600]/1e6+" p95_ms="+times[1139]/1e6+" max_ms="+times[1199]/1e6+" bytes="+bytes[0]);
+        }
+    }
+    @Test public void snapshotBenchmark() throws Exception {
+        if(!Boolean.getBoolean("quests.benchmark")) return;
+        net.minecraft.server.MinecraftServer server=mock(net.minecraft.server.MinecraftServer.class);
+        net.minecraft.server.management.ServerConfigurationManager manager=mock(net.minecraft.server.management.ServerConfigurationManager.class);
+        java.lang.reflect.Field online=manager.getClass().getField("playerEntityList"); online.setAccessible(true);
+        List<EntityPlayerMP> players=new ArrayList<>();players.add(player);online.set(manager,players);
+        when(server.getConfigurationManager()).thenReturn(manager);
+        when(server.func_152358_ax()).thenReturn(mock(net.minecraft.server.management.PlayerProfileCache.class));
+        when(player.getCommandSenderName()).thenReturn("Tester");
+        java.lang.reflect.Field singleton=net.minecraft.server.MinecraftServer.class.getDeclaredField("mcServer");
+        singleton.setAccessible(true); Object old=singleton.get(null);
+        cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper channel=QuestNetwork.channel;
+        QuestService original=QuestsMod.service;
+        try {
+            singleton.set(null,server);
+            QuestNetwork.channel=mock(cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper.class);
+            long[] bytes={0};
+            doAnswer(call->{ Object chunk=call.getArguments()[0]; if(chunk instanceof QuestNetwork.ResponseChunk) bytes[0]+=((QuestNetwork.ResponseChunk)chunk).data.length; return null; })
+                .when(QuestNetwork.channel).sendTo(any(cpw.mods.fml.common.network.simpleimpl.IMessage.class),same(player));
+            QuestService measured=new QuestService(new File("unused.json")) { @Override public QuestProgress progress(){ return data; } };
+            QuestsMod.service=measured;
+            for(int i=0;i<512;i++) {
+                QuestCore.Quest q=new QuestCore.Quest(); q.id="bench"+i; q.title="Квест "+i;
+                q.description=String.join("",Collections.nCopies(32,"Описание задания. "));
+                QuestCore.Task t=new QuestCore.Task(); t.id="energy"; t.type="energy"; t.count=1000; q.tasks.add(t);
+                measured.book.quests.add(q);
+                if(i<384) data.complete(player.getUniqueID(),q.id);
+            }
+            measured.quests=measured.book.validate();
+            for(String mode:Arrays.asList("first","view","progress")) {
+                int count=mode.equals("first")?1:24;long[] samples=new long[count];long total=0;
+                for(int n=mode.equals("first")?0:-4;n<count;n++) {
+                    if(mode.equals("progress")) data.add(player.getUniqueID(),"bench500","energy",1,1000);
+                    bytes[0]=0;long started=System.nanoTime();
+                    QuestsMod.sendSnapshot(player,null);
+                    if(n>=0){samples[n]=System.nanoTime()-started; total+=bytes[0];}
+                }
+                if(mode.equals("view"))assertEquals(0,total);else assertTrue(total>0);
+                Arrays.sort(samples);
+                System.out.println("SNAPSHOT_BENCH "+mode+" n="+count+" median_ms="+samples[count/2]/1e6+" p95_ms="+samples[(int)Math.ceil(count*.95)-1]/1e6+" max_ms="+samples[count-1]/1e6+" payload_bytes_mean="+total/count);
+            }
+            Map<UUID,QuestSnapshotSync.Client> clients=new HashMap<>();
+            Map<UUID,QuestNetwork.Snapshot> latest=new HashMap<>();
+            Map<UUID,QuestNetwork.RequestAssembly> assembly=new HashMap<>();
+            QuestNetwork.channel=mock(cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper.class);
+            doAnswer(call->{
+                if(call.getArguments()[0] instanceof QuestNetwork.ResponseChunk) {
+                    QuestNetwork.ResponseChunk chunk=(QuestNetwork.ResponseChunk)call.getArguments()[0];
+                    UUID recipient=((EntityPlayerMP)call.getArguments()[1]).getUniqueID();
+                    bytes[0]+=chunk.data.length;
+                    String json=assembly.computeIfAbsent(recipient,k->new QuestNetwork.RequestAssembly()).accept(chunk,System.currentTimeMillis());
+                    if(json!=null)latest.put(recipient,clients.computeIfAbsent(recipient,k->new QuestSnapshotSync.Client()).receive(QuestService.JSON.fromJson(json,QuestSnapshotSync.Frame.class)));
+                }
+                return null;
+            }).when(QuestNetwork.channel).sendTo(any(cpw.mods.fml.common.network.simpleimpl.IMessage.class),any(EntityPlayerMP.class));
+            QuestsMod runner=new QuestsMod();
+            runner.login(new cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent(player));
+            QuestsMod.sendSnapshot(player,null);
+            tickScenarios(runner,players,bytes,clients,latest);
+            UUID id=player.getUniqueID();
+            data.createTeam(id,"Bench");
+            for(int n=1;n<4;n++) {
+                EntityPlayerMP guest=mock(EntityPlayerMP.class);
+                UUID member=UUID.randomUUID();when(guest.getUniqueID()).thenReturn(member);
+                when(guest.getCommandSenderName()).thenReturn("Guest"+n);when(guest.getEntityId()).thenReturn(n);
+                guest.worldObj=player.worldObj;players.add(guest);data.invite(id,member);data.join(member,id);
+                runner.login(new cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent(guest));
+            }
+            for(EntityPlayerMP p:players)QuestsMod.sendSnapshot(p,null);
+            tickScenarios(runner,players,bytes,clients,latest);
+            QuestCore.Quest target=measured.quests.get("bench500");
+            QuestCore.Task item=target.tasks.get(0);item.type="item";item.target="minecraft:stick";item.consume=true;item.count=3;
+            data.reset(id,target.id);player.inventory.mainInventory[0]=new ItemStack(Items.stick,6);
+            QuestCore.Reward reward=new QuestCore.Reward();reward.id="reward";reward.type="xp";reward.count=3;
+            target.rewards.add(reward);measured.revision++;
+            QuestsMod.sendSnapshot(player,null);
+            cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent event=new cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent(cpw.mods.fml.common.gameevent.TickEvent.Phase.END);
+            long request=0;
+            for(String type:Arrays.asList("click_task","claim")) {
+                QuestNetwork.Action a=new QuestNetwork.Action();a.action=type;a.id=target.id;a.text=item.id;
+                a.request=++request;a.session=latest.get(id).session;a.revision=measured.revision;a.sequence=clients.get(id).sequence();
+                String payload=QuestJson.WIRE.toJson(a);
+                for(int n=0;n<3;n++)runner.serverTick(event);
+                bytes[0]=0;QuestsMod.enqueue(player,payload);
+                long start=System.nanoTime();runner.serverTick(event);
+                assertTrue(bytes[0]>0);
+                System.out.println("ACTION_BENCH "+type+" ms="+(System.nanoTime()-start)/1e6+" bytes="+bytes[0]);
+                for(int n=0;n<4;n++)runner.serverTick(event);
+                QuestsMod.enqueue(player,payload);runner.serverTick(event);
+                assertEquals(3,player.inventory.mainInventory[0].stackSize);
+            }
+            verify(player,times(1)).addExperience(3);assertTrue(measured.claimed(id,target));
+            for(EntityPlayerMP p:players)runner.logout(new cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent(p));
+        } finally { singleton.set(null,old); QuestsMod.service=original; QuestNetwork.channel=channel; }
     }
     @Test public void largeBookPollingBenchmark() {
         if(!Boolean.getBoolean("quests.benchmark")) return;

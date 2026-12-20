@@ -5,7 +5,7 @@ import net.minecraft.client.gui.GuiScreen;import net.minecraft.item.*;import net
 /** Native reward table and optional physical crate properties, committed on Accept. */
 final class QuestRewardTableSettingsScreen extends QuestConfigScreen {
     private final QuestCore.Book book;private final String id;private final QuestCore.LootSettings settings;
-    QuestRewardTableSettingsScreen(GuiScreen parent,QuestCore.Book book,String id){super(parent);this.book=book;this.id=id;QuestCore.LootSettings current=book.lootSettings.get(id);settings=current==null?new QuestCore.LootSettings():QuestService.JSON.fromJson(QuestService.JSON.toJson(current),QuestCore.LootSettings.class);}
+    QuestRewardTableSettingsScreen(GuiScreen parent,QuestCore.Book book,String id){super(parent);this.book=book;this.id=id;QuestCore.LootSettings current=book.lootSettings.get(id);settings=current==null?new QuestCore.LootSettings():QuestCopies.copy(current);}
     protected String title(){return "FTB Quests";}
     private String tr(String key){return StatCollector.translateToLocal(key);}
     private Entry string(String group,String key,Supplier<String> get,Consumer<String> put){return new Entry(group,tr(key),()->"\""+get.get()+"\"",()->0xFFAA49,(b,g)->mc.displayGuiScreen(new QuestValueScreen(this,get.get(),0xFFAA49,256,put)));}

@@ -4,9 +4,10 @@ import net.minecraft.client.gui.*;
 import org.lwjgl.input.Mouse;
 /** Server-authoritative confirmation controls for individual tasks. */
 public final class QuestTaskScreen extends QuestLibraryScreen {
+    private QuestNetwork.Snapshot seen;
     private final GuiScreen parent;
     private final QuestCore.Quest quest;
-    private int scroll,refreshTicks;
+    private int scroll;
     private final long revision;
     public QuestTaskScreen(GuiScreen parent,QuestCore.Quest quest) { this.parent=parent; this.quest=quest; this.revision=ClientProxy.snapshot.revision; }
     @Override public void initGui() { rebuild(); }
@@ -28,7 +29,7 @@ public final class QuestTaskScreen extends QuestLibraryScreen {
         else { QuestCore.Task task=quest.tasks.get(button.id-100); action.action=task.type.equals("check") || task.type.equals("custom") && task.manual?"task":"submit"; action.text=task.id; }
         ClientProxy.send(action);
     }
-    @Override public void updateScreen() { if(ClientProxy.snapshot.revision!=revision) { mc.displayGuiScreen(parent); return; } rebuild(); if(++refreshTicks%40==0) ClientProxy.send(new QuestNetwork.Action()); }
+    @Override public void updateScreen() { if(ClientProxy.snapshot.revision!=revision) { mc.displayGuiScreen(parent); return; } if(seen!=ClientProxy.snapshot) { seen=ClientProxy.snapshot; rebuild(); } }
     @Override public void drawScreen(int x,int y,float partial) { QuestClassicUi.background(mc,width,height); drawCenteredString(fontRendererObj,QuestTaskLabels.quest(quest),width/2,15,0xFFFFFF); drawCenteredString(fontRendererObj,fontRendererObj.trimStringToWidth(ClientProxy.snapshot.message,width-24),width/2,28,0xFFDD77); super.drawScreen(x,y,partial);
         for(Object raw:buttonList) { GuiButton button=(GuiButton)raw;
             if(button.id>=100) { QuestCore.Task task=quest.tasks.get(button.id-100); if(!task.icon.isEmpty()) {

@@ -7,9 +7,10 @@ import net.minecraftforge.oredict.OreDictionary;
 import org.lwjgl.input.*;
 /** The classic four-column valid-items view. Submission still uses only a server task ID. */
 public final class QuestItemTaskScreen extends QuestLibraryScreen {
+    private boolean checked;
     private final GuiScreen parent; private final String questId,taskId; private final long revision;
     private final List<ItemStack> examples=new ArrayList<ItemStack>();
-    private QuestCompactGrid grid; private final QuestCore.Task task; private int x,y,w,h,scroll,gridX,gridHeight,ticks;
+    private QuestCompactGrid grid; private final QuestCore.Task task; private int x,y,w,h,scroll,gridX,gridHeight;
     public QuestItemTaskScreen(GuiScreen parent,QuestCore.Quest quest,QuestCore.Task task) {
         this.parent=parent; questId=quest.id; taskId=task.id; this.task=task; revision=ClientProxy.snapshot.revision;
         add(task.target,task.meta,task.nbt); for(String target:task.targets) add(target,task.meta,task.nbt); filter(task.filter,0);
@@ -40,6 +41,14 @@ public final class QuestItemTaskScreen extends QuestLibraryScreen {
     }
     @Override public void handleMouseInput() { super.handleMouseInput(); int wheel=Mouse.getEventDWheel(); if(wheel!=0) scroll=Math.max(0,Math.min(Math.max(0,grid.height/36-gridHeight/36),scroll+(wheel>0?-1:1))); }
     @Override protected void keyTyped(char c,int key) { if(key==Keyboard.KEY_ESCAPE) mc.displayGuiScreen(parent); else super.keyTyped(c,key); }
-    @Override public void updateScreen() { if(ClientProxy.snapshot.revision!=revision) { mc.displayGuiScreen(parent); return; } if(!task.consume && ++ticks%40==0 && "available".equals(ClientProxy.snapshot.states.get(questId))) { QuestNetwork.Action action=new QuestNetwork.Action(); action.action="click_task"; action.id=questId; action.text=taskId; ClientProxy.send(action); } }
+    @Override public void updateScreen() {
+        if(ClientProxy.snapshot.revision!=revision){mc.displayGuiScreen(parent);return;}
+        if(!checked && !task.consume && !task.craftingOnly && "available".equals(ClientProxy.snapshot.states.get(questId))) {
+            checked=true;
+            QuestNetwork.Action action=new QuestNetwork.Action();
+            action.action="click_task";action.id=questId;action.text=taskId;
+            ClientProxy.send(action);
+        }
+    }
     @Override public boolean doesGuiPauseGame() { return false; }
 }

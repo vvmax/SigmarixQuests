@@ -80,7 +80,7 @@ public final class ClientJarBuilder implements Opcodes {
             Iterator<?> it=node.methods.iterator();while(it.hasNext()){MethodNode m=(MethodNode)it.next();if(!methods.contains(key(node.name,m))) {it.remove();removedMethods++;}else keptMethods++;}
             Iterator<?> inner=node.innerClasses.iterator();while(inner.hasNext()){InnerClassNode n=(InnerClassNode)inner.next();if(n.name.startsWith(P)&&!included.contains(n.name))inner.remove();}
         }
-        JsonObject report=new JsonObject();report.addProperty("artifact",output.getFileName().toString());report.addProperty("clientClasses",included.size());report.addProperty("retainedMethods",keptMethods);report.addProperty("removedMethods",removedMethods);report.addProperty("remoteServerVersion","0.28.1-SNAPSHOT");report.addProperty("singleplayerSupported",false);
+        JsonObject report=new JsonObject();report.addProperty("artifact",output.getFileName().toString());report.addProperty("clientClasses",included.size());report.addProperty("retainedMethods",keptMethods);report.addProperty("removedMethods",removedMethods);report.addProperty("remoteServerVersion",input.getFileName().toString().replace("quests1710-","").replace(".jar",""));report.addProperty("singleplayerSupported",false);
         JsonArray removedNames=new JsonArray();for(String name:removed)removedNames.add(new JsonPrimitive(name));report.add("excludedClasses",removedNames);
         if(resources.containsKey("mcmod.info")) {
             JsonArray metadata=new JsonParser().parse(new String(resources.get("mcmod.info"),"UTF-8")).getAsJsonArray();

@@ -6,7 +6,7 @@ import net.minecraft.nbt.NBTTagCompound;
 /** Weighted physical crates, including a no-drop outcome for each creature category. */
 public final class QuestLoot {
     public static QuestCore.Book clientBook;
-    public static final class Weights {
+    public static final class Weights extends QuestCopies.Value {
         public int passive,monster,boss;
         public Weights() {}
         public Weights(int passive,int monster,int boss) { this.passive=passive; this.monster=monster; this.boss=boss; }

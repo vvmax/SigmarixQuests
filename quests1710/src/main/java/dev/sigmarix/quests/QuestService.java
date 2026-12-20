@@ -24,41 +24,71 @@ public class QuestService {
     public Map<String, QuestCore.Quest> quests = Collections.emptyMap();
     public long revision;
     private final Map<UUID,Map<String,Integer>> lookTimers=new HashMap<UUID,Map<String,Integer>>();
+    private final Map<UUID,Observation> observations=new HashMap<>();
+    private static final class Observation {
+        final Map<Double,QuestServerRay> traces=new HashMap<>();
+        final Map<Double,MovingObjectPosition> hits=new HashMap<>();
+        final Map<Double,net.minecraft.entity.Entity> targets=new HashMap<>();
+        final Set<String> active=new HashSet<>();
+        void clear(){hits.clear();targets.clear();active.clear();}
+    }
     private Map<String,QuestCore.Quest> indexedQuests;
     private long indexedRevision=Long.MIN_VALUE;
-    private final List<QuestCore.Quest> observationQuests=new ArrayList<QuestCore.Quest>(),automationQuests=new ArrayList<QuestCore.Quest>();
-    private void indexRuntime() {
-        if(indexedQuests==quests && indexedRevision==revision) return;
-        observationQuests.clear(); automationQuests.clear();
-        for(QuestCore.Quest quest:quests.values()) {
-            for(QuestCore.Task task:quest.tasks) if(task.type.equals("observation")) { observationQuests.add(quest); break; }
-            boolean automated=quest.autoComplete || quest.autoRepeat || quest.autoClaim;
-            for(QuestCore.Reward reward:quest.rewards) {
-                String mode=reward.auto.equals("inherit")?(quest.autoClaim?"enabled":book.defaultAutoClaim):reward.auto;
-                if(mode.equals("enabled") || mode.equals("no_toast") || mode.equals("invisible")) automated=true;
-            }
-            if(automated) automationQuests.add(quest);
+    private QuestIndex index;
+    private final Map<String,QuestTeamView> teams=new LinkedHashMap<String,QuestTeamView>(16,.75F,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String,QuestTeamView> entry){return size()>32;}
+    };
+    QuestIndex index() {
+        if(indexedQuests!=quests || indexedRevision!=revision) {
+            index=new QuestIndex(this); teams.clear();inventory.clear(); lookTimers.clear();observations.clear();
+            indexedQuests=quests;indexedRevision=revision;
         }
-        indexedQuests=quests; indexedRevision=revision;
+        return index;
     }
-    public List<QuestCore.Quest> periodicQuests() { indexRuntime(); return Collections.unmodifiableList(automationQuests); }
+    QuestTeamView teamView(UUID id) {
+        QuestIndex current=index();
+        String key=progress().group(id);
+        QuestTeamView view=teams.computeIfAbsent(key,k->new QuestTeamView(this,current,k));
+        view.refresh(id);return view;
+    }
+    public List<QuestCore.Quest> periodicQuests() {return Collections.unmodifiableList(index().periodic);}
+    private final Map<UUID,QuestInventory> inventory=new LinkedHashMap<UUID,QuestInventory>(16,.75F,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<UUID,QuestInventory> entry){return size()>128;}
+    };
     private File config;
     private QuestBookFiles.Loaded fileLayout;
+    private QuestBookView preparedView;
+    private long preparedRevision=-1;
+    QuestBookView definitions() {
+        if(preparedView==null || preparedRevision!=revision) {
+            preparedView=new QuestBookView(book);preparedRevision=revision;
+        }
+        return preparedView;
+    }
+    boolean editing;
+    private void requireIdle(){if(editing)throw new IllegalStateException("Quest book save in progress");}
+    void writeDraft(QuestCore.Book draft) throws IOException {
+        QuestBookFiles.write(config,draft,fileLayout);
+    }
+    void publish(QuestCore.Book draft,Map<String,QuestCore.Quest> validated,QuestBookView prepared) {
+        book=draft;quests=validated;lookTimers.clear();revision++;preparedView=prepared;preparedRevision=revision;index();
+    }
     private final File defaultConfig;
     public QuestService(File config) { this.config = this.defaultConfig = config; }
     private File profileFile(String key) {
         if(!QuestCore.validId(key)) throw new IllegalArgumentException("Invalid quest profile");
         return key.equals("default")?defaultConfig:new File(new File(defaultConfig.getParentFile(),"profiles"),key+".json");
     }
-    public void reload() throws IOException { QuestScripts.reload(new File(defaultConfig.getParentFile(),"scripts"),this::load); }
-    public void loadActiveProfile() throws IOException { config=profileFile(progress().profile()); load(); }
+    public void reload() throws IOException { requireIdle();QuestScripts.reload(new File(defaultConfig.getParentFile(),"scripts"),this::load); }
+    public void loadActiveProfile() throws IOException { requireIdle();config=profileFile(progress().profile()); load(); }
     public void switchProfile(String key) throws IOException {
+        requireIdle();
         File source=profileFile(key); QuestService candidate=new QuestService(source); candidate.load();
-        progress().profile(key); config=source; fileLayout=candidate.fileLayout; book=candidate.book; quests=candidate.quests; lookTimers.clear(); revision++;
+        progress().profile(key); config=source; fileLayout=candidate.fileLayout; book=candidate.book; quests=candidate.quests; lookTimers.clear(); revision++;preparedView=candidate.preparedView;preparedRevision=revision;index();
     }
     public void createProfile(String key) throws IOException {
         File target=profileFile(key); Files.createDirectories(target.getParentFile().toPath());
-        QuestCore.Book copy=JSON.fromJson(JSON.toJson(book),QuestCore.Book.class);copy.chapterDirectory="";
+        com.google.gson.JsonObject copy=JSON.toJsonTree(book).getAsJsonObject();copy.addProperty("chapterDirectory","");
         Files.write(target.toPath(),JSON.toJson(copy).getBytes(StandardCharsets.UTF_8),StandardOpenOption.CREATE_NEW);
     }
     public List<String> profiles() {
@@ -68,24 +98,29 @@ public class QuestService {
         Collections.sort(result); return result;
     }
     public void load() throws IOException {
+        requireIdle();
         QuestBookFiles.Loaded loaded=QuestBookFiles.read(config);
         install(loaded.book);fileLayout=loaded;
     }
     private void install(QuestCore.Book next) {
         Map<String, QuestCore.Quest> validated = validate(next);
-        book = next; quests = validated; lookTimers.clear(); revision++;
+        publish(next,validated,new QuestBookView(next));
     }
     public void save(QuestCore.Book next, long expectedRevision) throws IOException {
+        requireIdle();
         if (expectedRevision != revision) throw new IllegalArgumentException("Book changed; refresh before editing");
-        validate(next);
-        byte[] bytes = JSON.toJson(next).getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > QuestNetwork.MAX_BOOK_BYTES) throw new IllegalArgumentException("Book too large (16 MiB maximum)");
+        Map<String,QuestCore.Quest> validated=validate(next);
         QuestBookFiles.write(config,next,fileLayout);
-        install(next);
+        publish(next,validated,new QuestBookView(next));
     }
     private Map<String, QuestCore.Quest> validate(QuestCore.Book next) {
         if (next == null) throw new IllegalArgumentException("Empty book");
         Map<String, QuestCore.Quest> result = next.validate();
+        validateRegistries(next);
+        validateWire(next);
+        return result;
+    }
+    void validateRegistries(QuestCore.Book next) {
         for (QuestCore.Quest q : next.quests) {
             if(!q.icon.isEmpty()) item(q.icon); tag(q.iconNbt);
             for(QuestPresentation.GuidePage page:q.richPages) for(QuestPresentation.GuideElement element:page.elements) if(element.type.equals("item")) { item(element.item); tag(element.nbt); }
@@ -115,12 +150,13 @@ public class QuestService {
         }
         for(QuestCore.Reward reward:next.emergencyItems) validateReward(reward);
         for (List<QuestCore.Reward> table : next.lootTables.values()) for (QuestCore.Reward r : table) validateReward(r);
+    }
+    static void validateWire(QuestCore.Book next) {
         QuestNetwork.Snapshot wire=new QuestNetwork.Snapshot(); wire.book=next;
         for(QuestCore.Chapter c:next.chapters){wire.chapterStates.put(c.id,"not_started");wire.chapterPercentages.put(c.id,100);}
         for(QuestCore.Quest q:next.quests) { wire.states.put(q.id,"available");wire.percentages.put(q.id,100); for(QuestCore.Reward r:q.rewards) wire.rewardStates.put(q.id+":"+r.id,false); for(QuestCore.Task t:q.tasks) { wire.counters.put(q.id+":"+t.id,Long.MAX_VALUE); wire.taskStates.put(q.id+":"+t.id,false); } }
         for(QuestCore.Quest q:next.quests) if(wire.pinned.size()<16) { wire.pinned.add(q.id); wire.percentages.put(q.id,100); }
-        try { String payload=JSON.toJson(wire); if(payload.getBytes(StandardCharsets.UTF_8).length>QuestNetwork.MAX_BYTES-32768 || QuestNetwork.encode(payload).length>QuestNetwork.MAX_COMPRESSED-16384) throw new IOException("Book needs room for live snapshot metadata"); } catch(IOException e) { throw new IllegalArgumentException("Book cannot fit a safe network snapshot",e); }
-        return result;
+        try { String payload=QuestJson.WIRE.toJson(wire); if(payload.getBytes(StandardCharsets.UTF_8).length>QuestNetwork.MAX_BYTES-32768 || QuestNetwork.encode(payload).length>QuestNetwork.MAX_COMPRESSED-16384) throw new IOException("Book needs room for live snapshot metadata"); } catch(IOException e) { throw new IllegalArgumentException("Book cannot fit a safe network snapshot",e); }
     }
     private void validateReward(QuestCore.Reward r) {
         if(!r.icon.isEmpty()) item(r.icon); tag(r.iconNbt);
@@ -159,11 +195,13 @@ public class QuestService {
 
     public double emcBalance(EntityPlayerMP player) { return QuestProjectE.balance(player); }
     public void setEmc(EntityPlayerMP player,double value) { QuestProjectE.set(player,value); }
+    private QuestProgress loadedProgress;
     public QuestProgress progress() {
+        if(loadedProgress!=null)return loadedProgress;
         WorldServer world = MinecraftServer.getServer().worldServerForDimension(0);
         QuestProgress data = (QuestProgress) world.mapStorage.loadData(QuestProgress.class, "sigmarixquests");
         if (data == null) { data = new QuestProgress(); world.mapStorage.setData("sigmarixquests", data); }
-        return data;
+        return loadedProgress=data;
     }
     public static void say(ICommandSender sender, String message) { sender.addChatMessage(QuestMessages.component(message)); }
     public boolean active(EntityPlayerMP p, QuestCore.Quest q) {
@@ -185,7 +223,7 @@ public class QuestService {
             }
         });
     }
-    public boolean unlocked(UUID id,QuestCore.Quest q) { return dependencies(id).unlocked(q); }
+    public boolean unlocked(UUID id,QuestCore.Quest q) { return q.dependencies.isEmpty() || dependencies(id).unlocked(q); }
     public String chapterState(UUID id,String chapter) {
         QuestDependencies graph=dependencies(id);
         return graph.chapter(chapter,false)?"complete":graph.chapter(chapter,true)?"started":"not_started";
@@ -269,8 +307,8 @@ public class QuestService {
     }
     public void credit(EntityPlayerMP p, String type, String target, long amount) {
         QuestProgress data = progress();
-        for (QuestCore.Quest q : quests.values()) if (active(p, q)) for (QuestCore.Task t : q.tasks)
-            if (t.type.equals(type) && (target == null || target.equals(t.target))) {
+        for(QuestIndex.Entry e:index().event(target==null?type:type+":"+target)) if(active(p,e.q)) {
+                QuestCore.Quest q=e.q; QuestCore.Task t=e.t;
                 if(type.equals("kill") && data.value(p.getUniqueID(),q.id,t.id)==0) data.add(p.getUniqueID(),q.id,t.id,data.kills(p.getUniqueID(),q.id,q.tasks.indexOf(t)),t.count);
                 data.add(p.getUniqueID(), q.id, t.id, amount, t.count);
             }
@@ -298,17 +336,19 @@ public class QuestService {
         return out;
     }
     public static boolean matches(ItemStack stack, QuestCore.Task t) {
-        if(stack==null) return false;
-        List<String> targets=new ArrayList<String>(t.targets); if(t.target!=null && !t.target.isEmpty()) targets.add(t.target);
-        boolean matched=targets.isEmpty() && t.filter!=null;
-        for(String target:targets) {
-            if(target.startsWith("ore:")) {
-                for(ItemStack ore:net.minecraftforge.oredict.OreDictionary.getOres(target.substring(4)))
-                    if(stack.getItem()==ore.getItem() && (t.ignoreDamage || ore.getItemDamage()==net.minecraftforge.oredict.OreDictionary.WILDCARD_VALUE || stack.getItemDamage()==ore.getItemDamage())) matched=true;
-            } else if(stack.getItem()==item(target) && (t.ignoreDamage || stack.getItemDamage()==t.meta)) matched=true;
+        return QuestInventory.matches(stack,t,null);
+    }
+    private static final Map<String,NBTTagCompound> parsedTags=new LinkedHashMap<>();
+    private static synchronized NBTTagCompound comparisonTag(String nbt) {
+        NBTTagCompound parsed=parsedTags.get(nbt);
+        if(parsed==null) {
+            parsed=tag(nbt);
+            if(nbt.length()<8192) {
+                if(parsedTags.size()>=256)parsedTags.remove(parsedTags.keySet().iterator().next());
+                parsedTags.put(nbt,parsed);
+            }
         }
-        if(!matched || t.filter!=null && !t.filter.matches(stack)) return false;
-        return stackNbtMatches(t.nbt,t.nbtMode,stack);
+        return parsed;
     }
     public static boolean stackNbtMatches(String nbt,String mode,ItemStack stack) {
         if(!(stack.getItem() instanceof QuestBlocks.LootCrateItem) || nbt.isEmpty() || mode.equals("ignore")) return nbtMatches(nbt,mode,stack.getTagCompound());
@@ -319,7 +359,7 @@ public class QuestService {
     }
     public static boolean nbtMatches(String nbt,String mode,NBTTagCompound actual) {
         if(nbt.isEmpty() || mode.equals("ignore")) return true;
-        NBTTagCompound expected=tag(nbt);
+        NBTTagCompound expected=comparisonTag(nbt);
         return mode.equals("subset")?subset(expected,actual):expected.equals(actual);
     }
     private static boolean subset(NBTBase expected,NBTBase actual) {
@@ -349,16 +389,24 @@ public class QuestService {
             case "location": return (t.ignoreDimension || p.dimension==t.dimension) && (t.box ? p.posX>=t.x && p.posX<t.x+t.width && p.posY>=t.y && p.posY<t.y+t.height && p.posZ>=t.z && p.posZ<t.z+t.depth : p.getDistanceSq(t.x,t.y,t.z)<=t.radius*t.radius);
             case "stat": return p.func_147099_x().writeStat(stat(t.target,false)) >= t.count;
             case "achievement": return (t.criterion.isEmpty() || t.criterion.equals("done")) && p.func_147099_x().hasAchievementUnlocked((Achievement)stat(t.target,true));
-            case "observation": return looking(p,t) && (t.lookTicks==0 || lookTimers.getOrDefault(p.getUniqueID(),Collections.<String,Integer>emptyMap()).getOrDefault(q.id+":"+t.id,0)>=t.lookTicks);
+            case "observation": return (t.lookTicks==0 || lookTimers.getOrDefault(p.getUniqueID(),Collections.<String,Integer>emptyMap()).getOrDefault(q.id+":"+t.id,0)>=t.lookTicks) && looking(p,t);
             default: return false;
         }
     }
     private boolean looking(EntityPlayerMP p,QuestCore.Task t) { return looking(p,t,null); }
-    private boolean looking(EntityPlayerMP p,QuestCore.Task t,Map<Double,MovingObjectPosition> rays) {
+    private boolean looking(EntityPlayerMP p,QuestCore.Task t,Observation rays) {
         double distance=Math.min(t.radius,64); MovingObjectPosition blockHit;
-        if(rays!=null && rays.containsKey(distance)) blockHit=rays.get(distance);
-        else { blockHit=QuestServerRay.trace(p,distance,1); if(rays!=null) rays.put(distance,blockHit); }
+        if(rays!=null && rays.hits.containsKey(distance)) blockHit=rays.hits.get(distance);
+        else if(rays==null)blockHit=QuestServerRay.trace(p,distance,1);
+        else {
+            QuestServerRay ray=rays.traces.size()<64?rays.traces.computeIfAbsent(distance,k->new QuestServerRay()):new QuestServerRay();
+            blockHit=ray.cast(p,distance,1);rays.hits.put(distance,blockHit);
+        }
         if(!QuestRayMatcher.entity(t)) return blockHit!=null && blockHit.typeOfHit==MovingObjectPosition.MovingObjectType.BLOCK && QuestRayMatcher.block(t,p.worldObj,blockHit.blockX,blockHit.blockY,blockHit.blockZ);
+        if(rays!=null && rays.targets.containsKey(distance)) {
+            net.minecraft.entity.Entity cached=rays.targets.get(distance);
+            return cached!=null && QuestRayMatcher.entity(t,cached);
+        }
         Vec3 eye=Vec3.createVectorHelper(p.posX,p.posY+p.getEyeHeight(),p.posZ),look=p.getLook(1),end=eye.addVector(look.xCoord*distance,look.yCoord*distance,look.zCoord*distance);
         double closest=blockHit==null?distance:eye.distanceTo(blockHit.hitVec); net.minecraft.entity.Entity target=null;
         for(Object raw:p.worldObj.getEntitiesWithinAABBExcludingEntity(p,p.boundingBox.addCoord(look.xCoord*distance,look.yCoord*distance,look.zCoord*distance).expand(1,1,1))) {
@@ -367,44 +415,82 @@ public class QuestService {
             MovingObjectPosition hit=bounds.calculateIntercept(eye,end); double d=bounds.isVecInside(eye)?0:hit==null?Double.MAX_VALUE:eye.distanceTo(hit.hitVec);
             if(d<closest) { closest=d; target=e; }
         }
+        if(rays!=null)rays.targets.put(distance,target);
         return target!=null && QuestRayMatcher.entity(t,target);
     }
     public void interact(EntityPlayerMP player,net.minecraft.entity.Entity target) {
-        for(QuestCore.Quest quest:quests.values()) if(active(player,quest)) for(QuestCore.Task task:quest.tasks)
-            if(task.type.equals("interaction") && QuestRayMatcher.entity(task,target)) progress().add(player.getUniqueID(),quest.id,task.id,1,task.count);
+        if(index().event("interaction").isEmpty())return;
+        interactEntity(player,target,"entity_id",net.minecraft.entity.EntityList.getEntityString(target));
+        interactEntity(player,target,"entity_class",target.getClass().getName());
+    }
+    private void interactEntity(EntityPlayerMP p,net.minecraft.entity.Entity target,String type,String key) {
+        for(QuestIndex.Entry e:index().event("interact:"+type+":"+key))
+            if(active(p,e.q) && QuestRayMatcher.entity(e.t,target))progress().add(p.getUniqueID(),e.q.id,e.t.id,1,e.t.count);
     }
     public void interact(EntityPlayerMP player,net.minecraft.world.World world,int x,int y,int z) {
-        for(QuestCore.Quest quest:quests.values()) if(active(player,quest)) for(QuestCore.Task task:quest.tasks)
-            if(task.type.equals("interaction") && QuestRayMatcher.block(task,world,x,y,z)) progress().add(player.getUniqueID(),quest.id,task.id,1,task.count);
+        if(index().event("interaction").isEmpty())return;
+        String key=Block.blockRegistry.getNameForObject(world.getBlock(x,y,z));
+        for(QuestIndex.Entry e:index().event("interact:block_id:"+key))
+            if(active(player,e.q) && QuestRayMatcher.block(e.t,world,x,y,z))progress().add(player.getUniqueID(),e.q.id,e.t.id,1,e.t.count);
+        for(QuestIndex.Entry e:index().event("tiles"))
+            if(active(player,e.q) && QuestRayMatcher.block(e.t,world,x,y,z))progress().add(player.getUniqueID(),e.q.id,e.t.id,1,e.t.count);
     }
-    public void clearObservations(UUID id) { lookTimers.remove(id); }
+    public void clearObservations(UUID id) { lookTimers.remove(id);observations.remove(id); inventory.remove(id); teams.remove(id.toString()); }
     public void observe(EntityPlayerMP player) {
-        indexRuntime(); if(observationQuests.isEmpty()) { lookTimers.remove(player.getUniqueID()); return; }
-        Map<Double,MovingObjectPosition> rays=new HashMap<Double,MovingObjectPosition>();
-        Map<String,Integer> timers=lookTimers.computeIfAbsent(player.getUniqueID(),id->new HashMap<String,Integer>()); Set<String> active=new HashSet<String>();
+        List<QuestCore.Quest> observationQuests=index().timed; if(observationQuests.isEmpty())return;
+        Observation rays=observations.computeIfAbsent(player.getUniqueID(),id->new Observation());rays.clear();
+        Map<String,Integer> timers=lookTimers.computeIfAbsent(player.getUniqueID(),id->new HashMap<String,Integer>()); Set<String> active=rays.active;
         for(QuestCore.Quest quest:observationQuests) if(active(player,quest)) for(QuestCore.Task task:quest.tasks) if(task.type.equals("observation") && task.lookTicks>0 && (!task.sticky || counter(player,quest,task)<task.count)) {
             String key=quest.id+":"+task.id; active.add(key); boolean looking=looking(player,task,rays);
             int ticks=looking?Math.min(task.lookTicks,timers.getOrDefault(key,0)+1):0; timers.put(key,ticks);
             if(looking) { progress().start(player.getUniqueID(),quest.id); progress().startTask(player.getUniqueID(),quest.id,task.id); }
             if(ticks>=task.lookTicks && task.sticky) progress().add(player.getUniqueID(),quest.id,task.id,task.count,task.count);
         }
-        timers.keySet().retainAll(active);
+        timers.keySet().retainAll(active);rays.targets.clear();
     }
     public void crafted(EntityPlayerMP p,ItemStack output) {
-        for(QuestCore.Quest q:quests.values()) if(active(p,q)) for(QuestCore.Task t:q.tasks)
-            if(t.type.equals("item") && t.craftingOnly && matches(output,t)) progress().add(p.getUniqueID(),q.id,t.id,output.stackSize,t.count);
+        if(output==null)return;
+        QuestIndex index=index();
+        crafted(p,output,index.crafts.getOrDefault(output.getItem(),Collections.emptyList()));
+        crafted(p,output,index.otherCrafts);
     }
-    /** Latch visited locations/dimensions and observed state independently of final completion. */
+    private void crafted(EntityPlayerMP p,ItemStack output,List<QuestIndex.Entry> entries) {
+        for(QuestIndex.Entry e:entries)if(active(p,e.q) && matches(output,e.t))
+            progress().add(p.getUniqueID(),e.q.id,e.t.id,output.stackSize,e.t.count);
+    }
     public void detect(EntityPlayerMP p) {
-        for(QuestCore.Quest q:quests.values()) if(active(p,q)) for(QuestCore.Task t:q.tasks) {
-            if(!t.sticky || progress().taskDone(p.getUniqueID(),q.id,t.id)) continue;
-            boolean persistent=counter(p,q,t)>=t.count;
-            boolean readOnly=!t.type.equals("check") && (!t.type.equals("item") && !t.type.equals("xp") && !t.type.equals("fluid") && !t.type.equals("emc") || !t.consume);
-            if(!persistent && readOnly) {
-                persistent=checkTasks(p,q,Collections.singletonList(t),false);
+        if(index().detect.isEmpty())return;
+        UUID id=p.getUniqueID();
+        QuestTeamView team=teamView(id);
+        QuestInventory items=null;
+        for(QuestCore.Quest q:team.running())items=detect(p,id,q,items,team.rows.get(q.id));
+    }
+    private QuestInventory detect(EntityPlayerMP p,UUID id,QuestCore.Quest q,QuestInventory items,QuestTeamView.Row row) {
+        for(int i=0;i<q.tasks.size();i++) {
+            QuestCore.Task t=q.tasks.get(i);
+            if(!t.sticky || (row==null?progress().taskDone(id,q.id,t.id):row.marked[i]))continue;
+            boolean persistent=(row==null?counter(p,q,t):row.counters[i])>=t.count;
+            if(!persistent)switch(t.type) {
+                case "item":
+                    if(!t.consume && !t.craftingOnly) {
+                        if(items==null) {
+                            items=inventory.computeIfAbsent(p.getUniqueID(),k->new QuestInventory());
+                            items.refresh(p.inventory.mainInventory);
+                        }
+                        persistent=items.has(t);
+                    }
+                    break;
+                case "check":break;
+                case "xp":case "fluid":case "emc":
+                    if(!t.consume)persistent=checkTasks(p,q,Collections.singletonList(t),false);
+                    break;
+                case "kill":case "interaction":case "energy":case "ic2_energy":case "botania_mana":case "buildcraft_mj":break;
+                case "dimension":persistent=p.dimension==t.dimension;break;
+                default:persistent=ordinary(p,q,t);
             }
-            if(persistent) progress().markTask(p.getUniqueID(),q.id,t.id);
+            if(persistent)progress().markTask(p.getUniqueID(),q.id,t.id);
         }
+        return items;
     }
     /** Preflight on copies; no consumption if any requirement is incomplete. */
     public boolean check(EntityPlayerMP p, QuestCore.Quest q, boolean commit) {
@@ -418,7 +504,7 @@ public class QuestService {
         return checkTasks(p,q,q.tasks,commit);
     }
     private boolean checkTasks(EntityPlayerMP p,QuestCore.Quest q,List<QuestCore.Task> tasks,boolean commit) {
-        ItemStack[] reserved=null,result=null;
+        ItemStack[] reserved=null,result=null,original=null;
         List<ItemStack> containers = new ArrayList<ItemStack>();
         int xp=0,xpResult=0,xpOriginal=0; boolean xpLoaded=false;
         boolean emcLoaded=false; double emcOriginal=0,emcReserved=0,emcResult=0;
@@ -426,7 +512,7 @@ public class QuestService {
             if(t.sticky && progress().taskDone(p.getUniqueID(),q.id,t.id)) continue;
             if (t.type.equals("item")) {
                 if(t.craftingOnly) { if(counter(p,q,t)<t.count) return false; else continue; }
-                if(reserved==null) { reserved=copy(p.inventory.mainInventory); result=copy(p.inventory.mainInventory); }
+                if(reserved==null) { original=copy(p.inventory.mainInventory); reserved=copy(original); result=copy(original); }
                 long remaining = Math.max(0,t.count-(t.consume||t.craftingOnly?counter(p,q,t):0));
                 for (int i=0; i<reserved.length && remaining>0; i++) if (matches(reserved[i],t)) {
                     int take = (int)Math.min(remaining,reserved[i].stackSize); remaining -= take; reduce(reserved,i,take);
@@ -434,7 +520,7 @@ public class QuestService {
                 }
                 if (remaining != 0) return false;
             } else if (t.type.equals("fluid")) {
-                if(reserved==null) { reserved=copy(p.inventory.mainInventory); result=copy(p.inventory.mainInventory); }
+                if(reserved==null) { original=copy(p.inventory.mainInventory); reserved=copy(original); result=copy(original); }
                 if(!QuestFluids.reserve(t,Math.max(0,t.count-counter(p,q,t)),reserved,result,containers)) return false;
             } else if(t.type.equals("emc")) {
                 long needed=Math.max(0,t.count-(t.consume?counter(p,q,t):0)); if(needed==0) continue;
@@ -452,8 +538,12 @@ public class QuestService {
             } else if (!ordinary(p,q,t)) return false;
         }
         if (commit) {
+            if(original!=null && !QuestInventory.same(original,p.inventory.mainInventory)
+                || xpLoaded && xpOriginal!=XP.total(p.experienceLevel,p.experience)
+                || emcLoaded && emcBalance(p)!=emcOriginal)return false;
             if(emcLoaded && emcResult!=emcOriginal) setEmc(p,emcResult);
-            if(result!=null) System.arraycopy(result,0,p.inventory.mainInventory,0,result.length);
+            if(result!=null)for(int slot=0;slot<result.length;slot++)
+                if(!ItemStack.areItemStacksEqual(original[slot],result[slot]))p.inventory.mainInventory[slot]=result[slot];
             if(xpResult != xpOriginal) XP.set(p,xpResult);
             for (ItemStack empty : containers) give(p,empty);
             p.inventory.markDirty(); p.inventoryContainer.detectAndSendChanges();
@@ -484,19 +574,29 @@ public class QuestService {
                 return take;
             }
             if(!t.type.equals("item") || !t.consume) throw new IllegalArgumentException("Use submit for consuming item/EMC tasks; fluids and energy use a terminal");
-            long total=0;
-            for(int i=0;i<p.inventory.mainInventory.length;i++) {
-                ItemStack stack=p.inventory.mainInventory[i]; total+=acceptItems(p,q.id,task,stack,false);
-                if(stack!=null && stack.stackSize<=0) p.inventory.mainInventory[i]=null;
+            if(t.craftingOnly)return 0;
+            long total=0,needed=Math.max(0,t.count-counter(p,q,t));
+            for(int i=0;i<p.inventory.mainInventory.length && total<needed;i++) {
+                ItemStack stack=p.inventory.mainInventory[i];
+                if(stack==null || stack.stackSize<=0 || !matches(stack,t) || stack!=p.inventory.mainInventory[i])continue;
+                int take=(int)Math.min(stack.stackSize,needed-total);
+                reduce(p.inventory.mainInventory,i,take);total+=take;
             }
-            p.inventory.markDirty(); p.inventoryContainer.detectAndSendChanges(); return total;
+            if(total>0) {
+                progress().add(p.getUniqueID(),q.id,t.id,total,t.count);
+                p.inventory.markDirty();p.inventoryContainer.detectAndSendChanges();
+            }
+            return total;
         }
         throw new IllegalArgumentException("Unknown task");
     }
     public boolean finish(EntityPlayerMP p,QuestCore.Quest q) {
-        if(!check(p,q,true)) return false;
-        autoClaim(p,q);
-        return true;
+        long start=QuestTimings.begin();
+        try {
+            if(!check(p,q,true))return false;
+            autoClaim(p,q);
+            return true;
+        } finally {QuestTimings.end("finish",start);}
     }
     /** Completes only persisted/latched requirements; never invents an offline inventory or XP balance. */
     public boolean finishStored(UUID player,QuestCore.Quest quest,long worldTime) {
@@ -512,7 +612,9 @@ public class QuestService {
     }
     public void completionNotifications(EntityPlayerMP actor,QuestCore.Quest quest){
         List<EntityPlayerMP> recipients=new ArrayList<EntityPlayerMP>();MinecraftServer server=MinecraftServer.getServer();if(server==null)recipients.add(actor);else for(Object raw:server.getConfigurationManager().playerEntityList){EntityPlayerMP player=(EntityPlayerMP)raw;if(progress().group(actor.getUniqueID()).equals(progress().group(player.getUniqueID())))recipients.add(player);}
-        QuestCore.Chapter chapter=QuestPresentation.chapter(book,quest.chapter);boolean chapterDone=chapter!=null && objectProgress(actor.getUniqueID(),"chapter:"+chapter.id)>=1,fileDone=objectProgress(actor.getUniqueID(),"book:")>=1;
+        QuestCore.Chapter chapter=index().chapters.get(quest.chapter);
+        QuestTeamView team=teamView(actor.getUniqueID());
+        boolean chapterDone=chapter!=null && team.complete(chapter.id),fileDone=team.complete("");
         for(EntityPlayerMP recipient:recipients){if(!quest.disableToast)QuestNetwork.completion(recipient,"quest",quest.title,quest.icon,quest.iconMeta,quest.iconNbt,quest);if(chapterDone && !chapter.disableToast)QuestNetwork.completion(recipient,"chapter",chapter.title,chapter.icon.isEmpty()?"minecraft:book":chapter.icon,chapter.iconMeta,chapter.iconNbt,null);if((chapter==null || chapterDone) && fileDone && !book.disableToast)QuestNetwork.completion(recipient,"file",book.title,book.icon.isEmpty()?"minecraft:book":book.icon,book.iconMeta,book.iconNbt,null);}
     }
     private boolean storedTask(UUID player,QuestCore.Quest quest,QuestCore.Task task) {
@@ -569,8 +671,11 @@ public class QuestService {
         }return claimed;
     }
     public void autoClaim(EntityPlayerMP p,QuestCore.Quest q) {
-        if(!progress().isCompleted(p.getUniqueID(),q.id) || claimed(p.getUniqueID(),q)) return;
-        claim(p,q,Collections.<Integer>emptyList(),null,true);
+        long start=QuestTimings.begin();
+        try {
+            if(!progress().isCompleted(p.getUniqueID(),q.id) || claimed(p.getUniqueID(),q)) return;
+            claim(p,q,Collections.<Integer>emptyList(),null,true);
+        } finally {QuestTimings.end("autoClaim",start);}
     }
     public void validateCollectorReward(QuestCore.Quest quest,String reward) {
         if(reward==null) throw new IllegalArgumentException("Invalid collector reward");
@@ -648,7 +753,7 @@ public class QuestService {
         for(QuestCore.Task task:quest.tasks) if(task.id.equals(id)) {
             if(task.type.equals("check") || task.type.equals("custom") && task.manual) confirm(player,quest,id);
             else if(task.consume && (task.type.equals("emc") || task.type.equals("item") && !task.craftingOnly)) submit(player,quest,id);
-            detect(player);
+            detect(player,player.getUniqueID(),quest,null,null);
             if(finishStored(player.getUniqueID(),quest,player.worldObj.getTotalWorldTime())) { autoClaim(player,quest); return; }
             for(QuestCore.Task other:quest.tasks) if(other.consume) {
                 if((other.type.equals("item") || other.type.equals("emc")) && counter(player,quest,other)<other.count) return;
@@ -802,6 +907,11 @@ public class QuestService {
         resetRepeat(id,q);
     }
     public boolean repeatAutomated(UUID owner,QuestCore.Quest quest,long worldTime) {
+        long start=QuestTimings.begin();
+        try {return repeatIfReady(owner,quest,worldTime);}
+        finally {QuestTimings.end("repeatAutomated",start);}
+    }
+    private boolean repeatIfReady(UUID owner,QuestCore.Quest quest,long worldTime) {
         QuestProgress data=progress();
         if(!quest.repeatable || !data.isCompleted(owner,quest.id) || !claimed(owner,quest) || worldTime-data.completedAt(owner,quest.id)<(long)quest.cooldownSeconds*20) return false;
         for(UUID member:data.members(owner)) if(!claimed(member,quest)) return false;

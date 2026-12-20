@@ -37,15 +37,24 @@ public final class QuestNetwork {
     public static byte[] encode(String text) throws IOException {
         byte[] raw=text.getBytes(StandardCharsets.UTF_8);
         if(raw.length>MAX_BYTES) throw new IOException("Quest payload too large");
+        if(raw.length<128) return plain(raw);
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         try(GZIPOutputStream gzip=new GZIPOutputStream(bytes)) { gzip.write(raw); }
         byte[] encoded=bytes.toByteArray();
+        if(raw.length<MAX_COMPRESSED && encoded.length>=raw.length+1) return plain(raw);
         if(encoded.length>MAX_COMPRESSED) throw new IOException("Compressed quest payload too large");
         return encoded;
+    }
+    private static byte[] plain(byte[] raw) {
+        byte[] marked=new byte[raw.length+1];
+        System.arraycopy(raw,0,marked,1,raw.length);return marked;
     }
     public static String decode(byte[] encoded) throws IOException {
         if(encoded.length>MAX_COMPRESSED) throw new IOException("Compressed quest payload too large");
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        if(encoded.length>0 && encoded[0]==0) {
+            String text=new String(encoded,1,encoded.length-1,StandardCharsets.UTF_8);guardJson(text);return text;
+        }
         try(GZIPInputStream gzip=new GZIPInputStream(new ByteArrayInputStream(encoded))) {
             byte[] buffer=new byte[4096]; int count;
             while((count=gzip.read(buffer))!=-1) { if(bytes.size()+count>MAX_BYTES) throw new IOException("Inflated quest payload too large"); bytes.write(buffer,0,count); }
@@ -98,7 +107,16 @@ public final class QuestNetwork {
         for(RequestChunk chunk:requestChunks(json)) channel.sendToServer(chunk);
     }
     public static void sendResponse(String json,EntityPlayerMP player) {
-        for(RequestChunk chunk:responseChunks(json)) channel.sendTo((ResponseChunk)chunk,player);
+        long start=QuestTimings.begin();
+        java.util.List<RequestChunk> chunks=responseChunks(json);
+        QuestTimings.end("compress",start);
+        sendChunks(chunks,player);
+    }
+    static void sendChunks(java.util.List<RequestChunk> chunks,EntityPlayerMP player) {
+        long start=QuestTimings.begin();
+        int bytes=0;
+        for(RequestChunk chunk:chunks) { bytes+=chunk.data.length+8; channel.sendTo((ResponseChunk)chunk,player); }
+        if(QuestTimings.enabled)QuestTimings.record("send",System.nanoTime()-start,bytes);
     }
     public static class RequestChunk implements IMessage {
         public int total,offset; public byte[] data=new byte[0];
@@ -142,24 +160,31 @@ public final class QuestNetwork {
         }
     }
     public static final class RequestChunkHandler implements IMessageHandler<RequestChunk,IMessage> {
-        private final java.util.Map<EntityPlayerMP,RequestAssembly> pending=new java.util.WeakHashMap<EntityPlayerMP,RequestAssembly>();
-        public synchronized IMessage onMessage(RequestChunk message,MessageContext context) {
-            EntityPlayerMP player=context.getServerHandler().playerEntity;
+        private static final java.util.Map<java.util.UUID,RequestAssembly> pending=new java.util.HashMap<>();
+        static synchronized void clear(){pending.clear();}
+        static synchronized void forget(java.util.UUID id){pending.remove(id);}
+        static synchronized void expire(){
             long now=System.currentTimeMillis();
-            pending.entrySet().removeIf(entry->entry.getValue().expired(now));
-            // A forged first chunk must not reserve an unbounded amount of server memory.
+            pending.values().removeIf(assembly->assembly.expired(now));
+        }
+        public IMessage onMessage(RequestChunk message,MessageContext context) {
+            accept(message,context.getServerHandler().playerEntity);
+            return null;
+        }
+        private static synchronized void accept(RequestChunk message,EntityPlayerMP player) {
+            java.util.UUID id=player.getUniqueID();
             if(message.offset==0) {
-                long retained=0;for(java.util.Map.Entry<EntityPlayerMP,RequestAssembly> entry:pending.entrySet())
-                    if(entry.getKey()!=player) retained+=entry.getValue().retainedBytes();
-                if(retained+message.total>2L*MAX_COMPRESSED) return null;
+                expire();
+                long retained=0;
+                for(java.util.Map.Entry<java.util.UUID,RequestAssembly> entry:pending.entrySet())
+                    if(!entry.getKey().equals(id)) retained+=entry.getValue().retainedBytes();
+                if(retained+message.total>2L*MAX_COMPRESSED)return;
             }
-            RequestAssembly assembly=pending.get(player);
-            if(assembly==null) { assembly=new RequestAssembly();pending.put(player,assembly); }
+            RequestAssembly assembly=pending.computeIfAbsent(id,key->new RequestAssembly());
             try {
                 String json=assembly.accept(message,System.currentTimeMillis());
-                if(json!=null) { pending.remove(player);QuestsMod.enqueue(player,json); }
-            } catch(IOException | IllegalArgumentException e) { pending.remove(player); }
-            return null;
+                if(json!=null) { pending.remove(id);QuestsMod.enqueue(player,json); }
+            } catch(IOException | IllegalArgumentException e) { pending.remove(id); }
         }
     }
     public static final class Request extends Payload { public Request() {} public Request(String json) { super(json); } }
@@ -199,7 +224,7 @@ public final class QuestNetwork {
     public static void taskToast(EntityPlayerMP player,QuestCore.Quest quest,QuestCore.Task task) {
         if(channel==null || QuestEvents.notificationsMuted()) return;
         Toast toast=new Toast(); toast.title=QuestPresentation.title(task); toast.text="Task complete";
-        toast.task=QuestService.JSON.fromJson(QuestService.JSON.toJson(task),QuestCore.Task.class);
+        toast.task=task;
         toast.icon=task.icon.isEmpty()?quest.icon:task.icon; toast.iconMeta=task.icon.isEmpty()?quest.iconMeta:task.iconMeta; toast.iconNbt=task.icon.isEmpty()?quest.iconNbt:task.iconNbt;
         channel.sendTo(new Notice(QuestService.JSON.toJson(toast)),player);
     }
@@ -207,13 +232,15 @@ public final class QuestNetwork {
     public static void rewardToast(EntityPlayerMP player,QuestCore.Reward source,int deliveredCount){
         if(channel==null || QuestEvents.notificationsMuted() || source.type.equals("toast"))return;
         Toast toast=new Toast();toast.text="Reward collected";toast.reward=new QuestCore.Reward();QuestCore.Reward r=toast.reward;
-        r.type=source.type;r.title=source.title;r.table=source.table;r.target=source.target;r.description=source.description;r.text=source.text;r.item=source.item;r.meta=source.meta;r.nbt=source.nbt;r.count=deliveredCount;r.randomBonus=0;r.icon=source.icon;r.iconMeta=source.iconMeta;r.iconNbt=source.iconNbt;
+        r.type=source.type;r.title=source.title;r.table=source.table;r.target=source.type.equals("command") || source.type.equals("custom")?"Server reward":source.target;r.description=source.description;r.text=source.text;r.item=source.item;r.meta=source.meta;r.nbt=source.nbt;r.count=deliveredCount;r.randomBonus=0;r.icon=source.icon;r.iconMeta=source.iconMeta;r.iconNbt=source.iconNbt;
         toast.icon=source.icon.isEmpty()?(source.type.equals("item")?source.item:source.type.startsWith("xp")?"minecraft:experience_bottle":"minecraft:paper"):source.icon;toast.iconMeta=source.icon.isEmpty()?source.meta:source.iconMeta;toast.iconNbt=source.icon.isEmpty()?source.nbt:source.iconNbt;
         channel.sendTo(new Notice(QuestService.JSON.toJson(toast)),player);
     }
     public static final class Action {
         public String action="view", id="", text="";
-        public long revision;
+        public long revision,sequence,request;
+        public String session="";
+        public boolean watch;
         public int[] choices=new int[0];
         public int x,y,z;
         public QuestCore.Book book;
@@ -222,7 +249,7 @@ public final class QuestNetwork {
         public QuestDeviceConfig deviceSettings;
     }
     public static final class Rank { public String name; public int completed,total; }
-    public static final class TeamSettings {
+    public static final class TeamSettings extends QuestCopies.Value {
         public String title="",description="",fakePlayerStatus="none";
         public int color=0x0094FF;public boolean freeToJoin;
     }
@@ -232,6 +259,7 @@ public final class QuestNetwork {
         public QuestWorldMap screen;
         public QuestCore.Book book;
         public long revision;
+        public String session="";
         public long emergencyWait;
         public boolean canEdit,teamLeader,teamModerator,autoPin;
         public String teamId="";

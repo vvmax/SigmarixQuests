@@ -63,7 +63,8 @@ final class QuestBookFiles {
         try{
             for(Map.Entry<Path,JsonObject> e:documents.entrySet()){
                 Path path=e.getKey();byte[] old=Files.exists(path)?Files.readAllBytes(path):null;previous.put(path,old);
-                if(old!=null)Files.copy(path,path.resolveSibling(path.getFileName()+".bak"),StandardCopyOption.REPLACE_EXISTING);
+                if(Arrays.equals(old,encoded.get(path)))continue;
+                if(old!=null)replace(path.resolveSibling(path.getFileName()+".bak"),old);
                 replace(path,encoded.get(path));changed.add(path);
             }
         }catch(IOException failure){Collections.reverse(changed);for(Path path:changed)try{byte[] old=previous.get(path);if(old==null)Files.deleteIfExists(path);else replace(path,old);}catch(IOException rollback){failure.addSuppressed(rollback);}throw failure;}

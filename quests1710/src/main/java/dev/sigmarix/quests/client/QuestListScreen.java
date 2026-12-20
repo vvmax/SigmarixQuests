@@ -12,7 +12,7 @@ abstract class QuestListScreen extends QuestLibraryScreen {
     final GuiScreen parent;final boolean hasSearch,questTheme;final int borderH,borderV,gap;
     protected GuiTextField input;protected int left,top,panelWidth,boxWidth,boxHeight,scroll,contentHeight,panelY;
     private boolean dragging;private int dragOffset;private final List<Row> visibleRows=new ArrayList<Row>();
-    private Object seen;private int refreshTicks;
+    private Object seen;
     QuestListScreen(GuiScreen parent,boolean search,boolean questTheme,int h,int v,int gap){this.parent=parent;hasSearch=search;this.questTheme=questTheme;borderH=h;borderV=v;this.gap=gap;}
     protected int rowHeight(){return 20;}
     private int rowHeight(Row row){return row.height>0?row.height:rowHeight();}
@@ -66,6 +66,6 @@ abstract class QuestListScreen extends QuestLibraryScreen {
     @Override protected void mouseMovedOrUp(int x,int y,int button){super.mouseMovedOrUp(x,y,button);if(button==0)dragging=false;}
     @Override public void handleMouseInput(){super.handleMouseInput();int wheel=Mouse.getEventDWheel();if(wheel!=0){scroll+=wheel>0?-20:20;rebuild();}}
     @Override protected void keyTyped(char ch,int key){if(key==1){mc.displayGuiScreen(parent);return;}if(hasSearch && input.textboxKeyTyped(ch,key)){rebuild();return;}super.keyTyped(ch,key);}
-    @Override public void updateScreen(){if(input!=null)input.updateCursorCounter();if(seen!=revision())rebuild();if(ClientProxy.snapshot!=null && ++refreshTicks%40==0)ClientProxy.send(new dev.sigmarix.quests.QuestNetwork.Action());}
+    @Override public void updateScreen(){if(input!=null)input.updateCursorCounter();if(seen!=revision())rebuild();}
     @Override public boolean doesGuiPauseGame(){return false;}
 }

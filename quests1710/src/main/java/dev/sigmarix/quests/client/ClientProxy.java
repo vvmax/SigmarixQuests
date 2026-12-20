@@ -20,7 +20,10 @@ public final class ClientProxy extends CommonProxy {
     private boolean opening;
     private int screenRenderType;
     @Override public int screenRenderType() { return screenRenderType; }
-    private int syncTicks,pinTicks;
+    private int syncTicks,watchTicks;
+    private boolean watching;
+    private volatile boolean overflow;
+    private long nextRequest;
     private long neiRevision=Long.MIN_VALUE;
     public static QuestNetwork.Snapshot snapshot;
     public static boolean remoteOnly;
@@ -46,20 +49,38 @@ public final class ClientProxy extends CommonProxy {
         });
     }
     @Override public Object deviceScreen(net.minecraft.entity.player.EntityPlayer player,QuestDevice tile) { return tile instanceof QuestStorage?new QuestStorageScreen(player,(QuestStorage)tile):new QuestDeviceScreen(player,tile); }
-    public static void send(QuestNetwork.Action action) { if(inactive())return; if(!action.action.equals("save") && snapshot!=null) action.revision=snapshot.revision; QuestNetwork.Action wire=action.action.equals("save")?((ClientProxy)QuestsMod.proxy).sync.save(action):action; QuestNetwork.sendRequest(QuestService.JSON.toJson(wire)); }
+    public static void send(QuestNetwork.Action action) {
+        if(inactive())return;
+        ClientProxy self=(ClientProxy)QuestsMod.proxy;
+        if(!"save".equals(action.action) && snapshot!=null)action.revision=snapshot.revision;
+        if(action.request==0)action.request=++self.nextRequest;
+        QuestNetwork.Action wire="save".equals(action.action)?self.sync.save(action):action;
+        wire.sequence=self.sync.sequence();
+        wire.session=snapshot==null?"":snapshot.session;
+        QuestNetwork.sendRequest(QuestJson.WIRE.toJson(wire));
+    }
+    private void watch(String type,boolean enabled) {
+        QuestNetwork.Action action=new QuestNetwork.Action();
+        action.action=type;action.watch=enabled;watching=enabled;watchTicks=0;
+        send(action);
+    }
     @Override public void openIcon() { if(inactive())return; opening=false; Minecraft.getMinecraft().displayGuiScreen(new QuestIconScreen()); }
-    @Override public void open() { if(inactive())return; if(Minecraft.getMinecraft().thePlayer==null) return; opening=true; send(new QuestNetwork.Action()); }
-    @Override public void receive(String json) { queue.offer(json); }
+    @Override public void open() { if(inactive())return; if(Minecraft.getMinecraft().thePlayer==null) return; if(opening)return; opening=true; watch("open",true); }
+    @Override public void receive(String json) { if(!queue.offer(json))overflow=true; }
     @Override public void notice(String json) { QuestToasts.enqueue(json); }
     @SubscribeEvent public void key(InputEvent.KeyInputEvent event) { if(key.isPressed()) open(); }
     @SubscribeEvent public void tick(TickEvent.ClientTickEvent event) {
         if(event.phase!=TickEvent.Phase.END) return;
         Minecraft mc=Minecraft.getMinecraft();
-        if(mc.theWorld==null || inactive()) { QuestWorldMaps.clear(); QuestImages.clear(); QuestToasts.disconnect(); queue.clear(); sync.clear();resyncPending=false;resyncTicks=0; snapshot=null; QuestLoot.clientBook=null; neiRevision=Long.MIN_VALUE; syncTicks=0; pinTicks=0; opening=false; return; }
-        if(snapshot==null && mc.thePlayer!=null && ++syncTicks%20==0) send(new QuestNetwork.Action());
+        if(mc.theWorld==null || inactive()) { QuestWorldMaps.clear(); QuestImages.clear(); QuestToasts.disconnect(); queue.clear(); sync.clear();resyncPending=false;resyncTicks=0; snapshot=null; QuestLoot.clientBook=null; neiRevision=Long.MIN_VALUE; syncTicks=0; watchTicks=0;watching=false;overflow=false;nextRequest=0; opening=false; return; }
+        if(overflow){overflow=false;queue.clear();sync.clear();resyncPending=true;resyncTicks=19;}
+        if(snapshot==null && mc.thePlayer!=null && !opening && !resyncPending && ++syncTicks%40==0)send(new QuestNetwork.Action());
         if(resyncPending && ++resyncTicks%20==0) { QuestNetwork.Action refresh=new QuestNetwork.Action();refresh.action="refresh";send(refresh); }
         QuestToasts.pump();
-        if(snapshot!=null && (!snapshot.pinned.isEmpty() || snapshot.autoPin) && mc.currentScreen==null && ++pinTicks%40==0) send(new QuestNetwork.Action());
+        boolean needed=opening || mc.currentScreen instanceof QuestLibraryScreen || mc.currentScreen instanceof QuestDeviceScreen
+                || snapshot!=null && (!snapshot.pinned.isEmpty() || snapshot.autoPin);
+        if(needed!=watching)watch(needed?"view":"close",needed);
+        else if(needed && ++watchTicks>=(opening?100:240))watch(opening?"open":"view",true);
         String json;
         while((json=queue.poll())!=null) {
             try {
@@ -75,6 +96,7 @@ public final class ClientProxy extends CommonProxy {
                     if(mc.currentScreen instanceof QuestObjectScreen) ((QuestObjectScreen)mc.currentScreen).saved(received);
                     continue;
                 }
+                boolean receipt=snapshot==null || received.revision!=snapshot.revision || received.message.startsWith("Error:");
                 snapshot=received; QuestLoot.clientBook=received.book;
                 if(neiRevision!=received.revision && cpw.mods.fml.common.Loader.isModLoaded("NotEnoughItems")) {
                     try { Class.forName("dev.sigmarix.quests.client.QuestNEI").getMethod("refresh").invoke(null); neiRevision=received.revision; }
@@ -82,8 +104,8 @@ public final class ClientProxy extends CommonProxy {
                 }
                 if(opening) { opening=false; if(received.book.disableGui && !received.canEdit) mc.thePlayer.addChatMessage(dev.sigmarix.quests.QuestMessages.component("Quest GUI is disabled by this book")); else mc.displayGuiScreen(new QuestBookScreen()); }
                 else if(mc.currentScreen instanceof QuestBookScreen) ((QuestBookScreen)mc.currentScreen).refresh();
-                else if(mc.currentScreen instanceof QuestEditorScreen) ((QuestEditorScreen)mc.currentScreen).saved(snapshot);
-                else if(mc.currentScreen instanceof QuestObjectScreen) ((QuestObjectScreen)mc.currentScreen).saved(snapshot);
+                else if(receipt && mc.currentScreen instanceof QuestEditorScreen) ((QuestEditorScreen)mc.currentScreen).saved(snapshot);
+                else if(receipt && mc.currentScreen instanceof QuestObjectScreen) ((QuestObjectScreen)mc.currentScreen).saved(snapshot);
             } catch(RuntimeException ex) {
                 if(!resyncPending) {
                     mc.thePlayer.addChatMessage(dev.sigmarix.quests.QuestMessages.component("Quest sync failed: "+ex.getMessage()));

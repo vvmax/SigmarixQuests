@@ -4,7 +4,7 @@ import java.util.*;import net.minecraft.client.gui.*;import net.minecraft.util.S
 /** Weighted reward table form with the original compact header rows and reward context menu. */
 final class QuestRewardTableEditScreen extends QuestListScreen {
     private final QuestCore.Book draft;private final List<QuestCore.Reward> original,working;private final String tableId;private final Runnable commit;
-    QuestRewardTableEditScreen(GuiScreen parent,QuestCore.Book draft,List<QuestCore.Reward> original,String tableId,Runnable commit){super(parent,false,true,1,1,1);this.draft=draft;this.original=original;this.tableId=tableId;this.commit=commit;working=new ArrayList<QuestCore.Reward>();for(QuestCore.Reward reward:original)working.add(QuestService.JSON.fromJson(QuestService.JSON.toJson(reward),QuestCore.Reward.class));}
+    QuestRewardTableEditScreen(GuiScreen parent,QuestCore.Book draft,List<QuestCore.Reward> original,String tableId,Runnable commit){super(parent,false,true,1,1,1);this.draft=draft;this.original=original;this.tableId=tableId;this.commit=commit;working=new ArrayList<QuestCore.Reward>();for(QuestCore.Reward reward:original)working.add(QuestCopies.copy(reward));}
     private String tr(String key){return StatCollector.translateToLocal(key);}
     @Override protected String title(){return tr("ftbquests.reward_table");}
     @Override protected Object revision(){return working;}
