@@ -28,14 +28,14 @@ public final class QuestClassicUi extends Gui {
         if(ClientProxy.snapshot!=null && ClientProxy.snapshot.book!=null && !ClientProxy.snapshot.book.theme.background.equals(defaults.background)) {drawRect(x,y,x+width,y+height,QuestPresentation.color(ClientProxy.snapshot.book.theme.background));return;}
         if(background==null)background=new ResourceLocation("ftblib:textures/gui/background_squares.png");
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
-        try{mc.getTextureManager().bindTexture(background);GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_S,GL11.GL_REPEAT);GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_T,GL11.GL_REPEAT);GL11.glEnable(GL11.GL_BLEND);GL11.glBlendFunc(GL11.GL_SRC_ALPHA,GL11.GL_ONE_MINUS_SRC_ALPHA);
+        try{QuestGuiTexture.bind(mc, background);GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_S,GL11.GL_REPEAT);GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_T,GL11.GL_REPEAT);GL11.glEnable(GL11.GL_BLEND);GL11.glBlendFunc(GL11.GL_SRC_ALPHA,GL11.GL_ONE_MINUS_SRC_ALPHA);
             net.minecraft.client.renderer.Tessellator t=net.minecraft.client.renderer.Tessellator.instance;t.startDrawingQuads();t.setColorRGBA(color>>16&255,color>>8&255,color&255,color>>>24);
             t.addVertexWithUV(x,y+height,0,x/64D,(y+height)/64D);t.addVertexWithUV(x+width,y+height,0,(x+width)/64D,(y+height)/64D);t.addVertexWithUV(x+width,y,0,(x+width)/64D,y/64D);t.addVertexWithUV(x,y,0,x/64D,y/64D);t.draw();
         }finally{GL11.glPopAttrib();}
     }
     public static void bindDependencies(Minecraft mc) {
         if(dependency==null) dependency=new ResourceLocation("ftbquests:textures/gui/dependency.png");
-        mc.getTextureManager().bindTexture(dependency); GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_S,GL11.GL_REPEAT); GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_T,GL11.GL_REPEAT);
+        QuestGuiTexture.bind(mc, dependency); GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_S,GL11.GL_REPEAT); GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_T,GL11.GL_REPEAT);
     }
     public static void frame(int x,int y,int width,int height,int color) {
         if(width<=1 || height<=1){drawRect(x,y,x+width,y+height,color);return;}
@@ -158,7 +158,7 @@ public final class QuestClassicUi extends Gui {
     public static void texture(String resource,int x,int y,int w,int h,int color) {
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS); GL11.glPushMatrix();
         try {
-            GL11.glTranslated(0,0,200);GL11.glDisable(GL11.GL_ALPHA_TEST);GL11.glDisable(GL11.GL_LIGHTING); Minecraft.getMinecraft().getTextureManager().bindTexture(QuestImages.texture(resource));
+            GL11.glTranslated(0,0,200);GL11.glDisable(GL11.GL_ALPHA_TEST);GL11.glDisable(GL11.GL_LIGHTING); QuestGuiTexture.bind(Minecraft.getMinecraft(), QuestImages.texture(resource));
             GL11.glEnable(GL11.GL_BLEND); GL11.glBlendFunc(GL11.GL_SRC_ALPHA,GL11.GL_ONE_MINUS_SRC_ALPHA);
             if(resource.endsWith("/support.png") || resource.endsWith("/pin.png") && w>=16){GL11.glEnable(GL11.GL_ALPHA_TEST);GL11.glAlphaFunc(GL11.GL_GREATER,.1F);}
             net.minecraft.client.renderer.Tessellator t=net.minecraft.client.renderer.Tessellator.instance;t.startDrawingQuads();t.setColorRGBA(color>>16&255,color>>8&255,color&255,color>>>24);

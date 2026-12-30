@@ -43,7 +43,9 @@ final class QuestModelItemRenderer implements IItemRenderer {
     private void face(String texture,int color,float shade,float nx,float ny,float nz,double[][] points,double u1,double v1,double u2,double v2){
         if(inventoryRendering) shade=1;
         net.minecraft.util.IIcon animated=mode==2?QuestBlocks.devices[2].getIcon(0,0):null;
-        Minecraft.getMinecraft().getTextureManager().bindTexture(animated==null?new ResourceLocation("ftbquests:textures/"+texture+".png"):net.minecraft.client.renderer.texture.TextureMap.locationBlocksTexture);
+        Minecraft mc = Minecraft.getMinecraft();
+        if (animated == null) QuestGuiTexture.bind(mc, new ResourceLocation("ftbquests:textures/"+texture+".png"));
+        else mc.getTextureManager().bindTexture(net.minecraft.client.renderer.texture.TextureMap.locationBlocksTexture);
         if(animated!=null){u1=animated.getMinU();u2=animated.getMaxU();v1=animated.getMinV();v2=animated.getMaxV();}
         Tessellator t=Tessellator.instance;t.startDrawingQuads();t.setNormal(nx,ny,nz);t.setColorOpaque_F((color>>16&255)/255f*shade,(color>>8&255)/255f*shade,(color&255)/255f*shade);
         double[][] uv=ny>0?new double[][]{{u1,v1},{u1,v2},{u2,v2},{u2,v1}}:ny==0?new double[][]{{u1,v2},{u2,v2},{u2,v1},{u1,v1}}:new double[][]{{u2,v2},{u1,v2},{u1,v1},{u2,v1}};

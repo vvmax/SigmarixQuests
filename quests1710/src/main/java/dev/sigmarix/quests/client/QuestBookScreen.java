@@ -2,6 +2,7 @@ package dev.sigmarix.quests.client;
 
 import dev.sigmarix.quests.*;
 import java.util.*;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.*;
 import org.lwjgl.input.*;
 import org.lwjgl.opengl.GL11;
@@ -9,6 +10,17 @@ import org.lwjgl.opengl.GL11;
 /** Fullscreen chapter tree and a centered, independently scrolling quest card. */
 public final class QuestBookScreen extends QuestLibraryScreen implements GuiYesNoCallback {
     private static final QuestPresentation.Theme DEFAULT_THEME=new QuestPresentation.Theme();
+
+    // Class transformation and initial font reads can otherwise block the first open.
+    // Font reloads remain registered with the resource manager, including language changes.
+    static void prepareResources(Minecraft mc) {
+        inputFont(font(mc));
+        // FML transforms event types on first use. Do not post events or open a dummy screen.
+        com.google.common.reflect.Reflection.initialize(QuestMessages.class, QuestText.class,
+            QuestFlatButton.class, QuestClicks.class, QuestClick.class, QuestClickEvent.Check.class,
+            QuestGuides.class, QuestGuideEvent.Check.class, GuiTextField.class);
+    }
+
     private GuiTextField search;
     private String selected="",chapter="",group="",pendingLink="",hoverChapter="",movingId="";
     private double panX,panY,zoom=1,layoutMinX=-40,layoutMinY=-30;private long lastShiftPress;

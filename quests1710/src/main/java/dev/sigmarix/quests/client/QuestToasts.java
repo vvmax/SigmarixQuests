@@ -34,7 +34,7 @@ public final class QuestToasts extends Gui {
     }
     private static void sound(Minecraft mc,String event){mc.getSoundHandler().playSound(net.minecraft.client.audio.PositionedSoundRecord.func_147674_a(new ResourceLocation("sigmarixquests:toast."+event),1F));}
     static void drawToast(Minecraft mc,QuestNetwork.Toast t,int x,int y,long delta){
-                mc.getTextureManager().bindTexture(new ResourceLocation("sigmarixquests:textures/reference/toasts.png"));GL11.glColor4f(1,1,1,1);new Gui().drawTexturedModalRect(x,y,0,0,160,32);
+                QuestGuiTexture.bind(mc, new ResourceLocation("sigmarixquests:textures/reference/toasts.png"));GL11.glColor4f(1,1,1,1);new Gui().drawTexturedModalRect(x,y,0,0,160,32);
                 int titleColor="chapter".equals(t.completion)?0xFF88FF:0xFFFF00;String title=t.completion!=null && !t.completion.isEmpty()?StatCollector.translateToLocal("ftbquests."+t.completion+".completed"):t.reward!=null?StatCollector.translateToLocal("ftbquests.reward.collected"):t.task!=null?StatCollector.translateToLocal("ftbquests.task.completed"):t.text.equals("Quest complete")?StatCollector.translateToLocal("ftbquests.quest.completed"):t.title;
                 String subtitle=t.quest!=null?QuestTaskLabels.quest(t.quest):t.completion!=null && !t.completion.isEmpty()?(t.completion.equals("file") && t.title.isEmpty()?"FTB Quests":t.title):t.reward!=null?QuestTaskLabels.reward(t.reward):t.task!=null?QuestTaskLabels.title(t.task):t.text.equals("Quest complete")?t.title:t.text;
                 title=QuestText.tr(title);subtitle=QuestText.tr(subtitle);

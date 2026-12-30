@@ -1,5 +1,6 @@
 package dev.sigmarix.quests.client;
 import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.ProgressManager;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.*;
 import cpw.mods.fml.client.registry.ClientRegistry;
@@ -29,6 +30,14 @@ public final class ClientProxy extends CommonProxy {
     public static boolean remoteOnly;
     private static boolean inactive(){return remoteOnly && Minecraft.getMinecraft().isIntegratedServerRunning();}
     @Override public void init() {
+        ProgressManager.ProgressBar progress = ProgressManager.push("Sigmarix Quests", 1);
+        try {
+            progress.step("Preparing quest data and interface");
+            QuestClientFrames.prepare();
+            QuestBookScreen.prepareResources(Minecraft.getMinecraft());
+        } finally {
+            ProgressManager.pop(progress);
+        }
         QuestBotaniaGuide.register();net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(new QuestGuiSprites());
         ((net.minecraft.client.resources.IReloadableResourceManager)Minecraft.getMinecraft().getResourceManager()).registerReloadListener(new QuestIconAtlas());
         screenRenderType=cpw.mods.fml.client.registry.RenderingRegistry.getNextAvailableRenderId(); cpw.mods.fml.client.registry.RenderingRegistry.registerBlockHandler(new QuestScreenBlockRenderer(screenRenderType));
@@ -86,8 +95,10 @@ public final class ClientProxy extends CommonProxy {
             try {
                 com.google.gson.JsonObject document=new com.google.gson.JsonParser().parse(json).getAsJsonObject();
                 boolean frame=document.has("syncFrame");
-                QuestNetwork.Snapshot received=frame?sync.receive(QuestService.JSON.fromJson(document,QuestSnapshotSync.Frame.class)):QuestService.JSON.fromJson(document,QuestNetwork.Snapshot.class);
-                if(frame) { resyncPending=false;resyncTicks=0;lastSyncBytes=json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length; }
+                QuestNetwork.Snapshot received=frame
+                    ? sync.receive(QuestClientFrames.read(document))
+                    : QuestService.JSON.fromJson(document,QuestNetwork.Snapshot.class);
+                if(frame) { resyncPending=false;resyncTicks=0;lastSyncBytes=QuestClientFrames.utf8Length(json); }
                 if(received==null) throw new IllegalArgumentException("Empty server response");
                 if(received.screen!=null) { QuestWorldMaps.receive(received.screen); continue; }
                 if(received.book==null) {
