@@ -33,7 +33,7 @@ public final class QuestNodeRenderer extends Gui {
         if(!java.util.Arrays.asList("square","rsquare","circle","diamond","pentagon","hexagon","octagon","heart","gear").contains(shape))shape="square";
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS);
         try {
-            mc.getTextureManager().bindTexture(new net.minecraft.util.ResourceLocation("ftbquests:textures/shapes/"+shape+"/"+layer+".png"));
+            QuestGuiTexture.bind(mc, new net.minecraft.util.ResourceLocation("ftbquests:textures/shapes/"+shape+"/"+layer+".png"));
             GL11.glEnable(GL11.GL_BLEND);GL11.glBlendFunc(GL11.GL_SRC_ALPHA,GL11.GL_ONE_MINUS_SRC_ALPHA);
             net.minecraft.client.renderer.Tessellator t=net.minecraft.client.renderer.Tessellator.instance;t.startDrawingQuads();t.setColorRGBA(color>>16&255,color>>8&255,color&255,color>>>24);
             t.addVertexWithUV(x-radius,y+radius,0,0,1);t.addVertexWithUV(x+radius,y+radius,0,1,1);t.addVertexWithUV(x+radius,y-radius,0,1,0);t.addVertexWithUV(x-radius,y-radius,0,0,0);t.draw();
