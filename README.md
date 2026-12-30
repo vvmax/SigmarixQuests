@@ -3,6 +3,12 @@
 Квестовая система для Minecraft 1.7.10, Forge 10.13.4.1614 и Java 8.
 Репозиторий: https://github.com/vvmax/SigmarixQuests.
 
+## Обновление клиента 0.28.4-SNAPSHOT r1
+
+[Скачать установщик](https://github.com/vvmax/SigmarixQuests/releases/tag/client-v0.28.4-SNAPSHOT-r1) · [Установка и контрольные суммы](docs/releases/client-v0.28.4-SNAPSHOT-r1.md) · [Замеры на 800 квестах](docs/fixes/optimizations.md).
+
+Запустите установщик через Java 8 вне игры и выберите свой JAR 0.28.4-SNAPSHOT. Замените мод в клиентской папке `mods` полученным JAR. Сохраните один вариант мода. Сервер остаётся на прежней версии.
+
 ## Исходники и документация
 
 [Sigmarix Quests для Forge 1.7.10](quests1710/README.md) — независимая квестовая система.
